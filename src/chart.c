@@ -6,7 +6,8 @@
 //              in its template); a chord's second note on one string
 //   skipped    an anchor, hand shape, beat, section, phrase or tone change without a usable time; a hand shape
 //              naming a template that is not there; a phrase starting where another does; a phrase's level with a
-//              difficulty outside 0 to 35 or given twice; a bend point that is not one; bend points past the 32nd
+//              difficulty outside 0 to 35 or given twice; a bend point that is not one, or that is before the song's
+//              start (a little before its note is kept: the game's own pre-bends are); bend points past the 32nd
 //   clamped    a fret or slide above 24 (24); an anchor's fret and width (1 to 24); a bend (0 to 12 semitones);
 //              capo, cent offset, tuning steps; a phrase's max difficulty (35); a hand shape that ends before it
 //              starts (ends where it starts)
@@ -16,7 +17,8 @@
 //              from its template when it lists none; anchors for a difficulty that has notes and none (a new one
 //              when a note falls outside the four frets of the last); hand shapes for a difficulty that has chords
 //              and none (one for each run of the same chord)
-//   sorted     notes, chords, anchors, hand shapes, phrases, levels, beats, sections, tone changes
+//   sorted     notes, chords, anchors, hand shapes, phrases, levels, beats, sections, tone changes, stably: hand
+//              shapes that start together keep the file's order, which decides which of them a chord is in
 //   ignored    keys this does not know; a song timeline that is not JSON
 // Refused, with the reason: a file that is not JSON or not an object, a tuning of more than six strings, more than
 // SB_MAX_EVENTS notes and chords at one difficulty (the song file's own limit), a chart without a usable note or
@@ -155,11 +157,14 @@ typedef struct {
 static int bends_read(rd *r, yyjson_val *o, sb_note *n, bendv *bv) {
   yyjson_val *a = list(r, o, "bnv"), *p;
   size_t i, max;
-  float last = 0;
+  float last = -INFINITY;
   n->bend0 = bv->n;
   yyjson_arr_foreach(a, i, max, p) {
     double t, v;
-    if (n->nbends == MAX_BENDS || !seconds(p, "t", &t) || !number(yyjson_obj_get(p, "v"), &v)) {
+    // a point may be a little before the note (the game's own files have pre-bends a millisecond early), not before
+    // the song
+    int usable = number(yyjson_obj_get(p, "t"), &t) && t <= MAX_TIME && n->t + t >= 0 && number(yyjson_obj_get(p, "v"), &v);
+    if (n->nbends == MAX_BENDS || !usable) {
       fixed(r, SB_R_ITEMS_SKIPPED, n->nbends == MAX_BENDS ? (uint32_t)(max - i) : 1);
       if (n->nbends == MAX_BENDS) break;  // a longer curve keeps its start
       continue;
@@ -231,22 +236,28 @@ static int by_anchor(const void *a, const void *b) {
   const sb_anchor *x = a, *y = b;
   return x->t < y->t ? -1 : x->t > y->t;
 }
-static int by_shape(const void *a, const void *b) {
+static int by_shape(const void *a, const void *b) {  // shapes that start together keep their order (sort is stable)
   const sb_shape *x = a, *y = b;
-  return x->t0 < y->t0 ? -1 : x->t0 > y->t0 ? 1 : x->t1 < y->t1 ? -1 : x->t1 > y->t1;
+  return x->t0 < y->t0 ? -1 : x->t0 > y->t0;
 }
 
-// Sorts a list by its times (each record starts with its time, a double) and counts it when it was not in order
+// Sorts a list by its times (each record starts with its time, a double) and counts it when it was not in order.
+// Stable: records that compare equal keep the file's order.
 static void sort(rd *r, void *d, uint32_t n, size_t size, int (*cmp)(const void *, const void *)) {
+  int in_order = 1;
   for (uint32_t i = 1; i < n; i++) {
+    const uint8_t *p = (const uint8_t *)d + (i - 1) * size;
+    if (cmp(p, p + size) <= 0) continue;
+    in_order = 0;
     double x, y;
-    memcpy(&x, (uint8_t *)d + (i - 1) * size, 8), memcpy(&y, (uint8_t *)d + i * size, 8);
-    if (y < x) {
+    memcpy(&x, p, 8), memcpy(&y, p + size, 8);
+    if (y < x) {  // counted when the times are out of order
       fixed(r, SB_R_LISTS_SORTED, 1);
       break;
     }
   }
-  qsort(d, n, size, cmp);
+  if (in_order) return;
+  if (mergesort(d, n, size, cmp)) qsort(d, n, size, cmp);  // out of memory: in order all the same
 }
 
 static void part_free(sb_part *p) {

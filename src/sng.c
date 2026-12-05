@@ -36,23 +36,31 @@
 // (bends, slides, mutes) is in the chord notes record it names, when they do anything.
 //
 // From a feedpak arrangement (the "wire format"), compared with real song files turned into wire charts and built
-// again (tests/run_sng_test.py: 12 files, 46089 notes over all their levels):
+// again (tests/run_sng_test.py on the game's own songs, the Rocksmith 1 ones too: 1243 files, 5998941 notes over all
+// their levels):
 //
 // Exact, in every file: beats; chord templates (mask, frets, fingers, pitches, name); iteration times and each one's
 //   max difficulty; sections (name, number, times, first and last iteration); tone changes; in every level the
-//   anchors (time, end, fret, width, iteration, first note time), anchor extensions, hand shapes and arpeggios
-//   (template, times, first note time), and every note and chord: time, string, fret, anchor, template, iteration,
-//   hand shape, next and previous note, parent note, slides, left hand, sustain, bends (curve from "bnv"), vibrato,
-//   slap, pluck, pick, tap, and the mask but for the bits below; notes counted per iteration; the metadata's score,
-//   counts, times, capo, tuning, max difficulty.
+//   anchors (time, end, fret, width, iteration), anchor extensions, hand shapes and arpeggios (template, times), and
+//   every note and chord: time, string, fret, anchor, template, iteration, hand shape (the first that holds it),
+//   next and previous note, slides, left hand, sustain, bends (curve from "bnv"), vibrato, slap, pluck, pick, and
+//   the mask but for the bits below; notes counted per iteration; the metadata's score, counts, times, capo, tuning,
+//   max difficulty. Rules this keeps to, as the game's files do: a template's open string sounds at the capo; the
+//   last anchor ends where an "END" iteration starts, else with the song; a measure number again after beats of -1
+//   starts a measure (the game's files number a count-in measure as the one after it).
+// Exact but for what the format cannot say: the notes of one time are in the writer's order (by string; a game file's
+//   are in its XML's), so which of them links on to the next time is too; a level's notes, anchors and hand shapes
+//   in an iteration above that iteration's hardest are never played, and the game's files sometimes have some
+//   there: the wire format's phrases have no place for them, and an anchor or a hand shape among them that the next
+//   iteration's first notes are in is lost. Tone ids are the order in which the tones' names first show.
 // Derived by rule, and not always what the file had:
 //   "draw the fret number" (a fretted note, or a chord with its box, where the hand has moved since the note
 //     before): as the custom song tools have it (all of their notes match); the game's own files number more notes
-//     by a rule this does not know (86% match over all files)
+//     by a rule this does not know (79% match over all files)
 //   a chord's "show the chord box" bit (a chord in a hand shape that does not repeat the chord before it in that
-//     shape): 46049 of 46089
-//   an anchor's and a hand shape's last note time (the last note's end when that is 5 ms or more inside, else its
-//     start): 99%
+//     shape): 5995647 of 5998941
+//   an anchor's and a hand shape's first and last note time (the last note's end when that is 5 ms or more inside,
+//     else its start): 97% to 99.8%
 //   a chord's own mute, palm mute, accent, link and ignore bits, from its notes: all muted ("fhm" or "mt"), all
 //     palm-muted, any accented, any linked, all ignored; double stop: two notes
 //   chord notes records: made when a note of the chord does something (a technique, a slide, a bend, a sustain),
@@ -62,7 +70,8 @@
 //     write when the chart has no "hero levels"; charts that have them differ (the format does not carry them)
 //   a section's string masks, by difficulty the strings its notes are on: as the game's own files (all match); the
 //     custom song tools write other values, by a rule this does not know
-//   the first beat's length (the second beat's time less the first's): differs in one of the game's own songs
+//   the first beat's length (the second beat's time less the first's): the game's own files have one from the
+//     tempo, a little off the beats' times (69 of 1243 files match)
 // Not in the wire format, written as defaults:
 //   phrase names and which iterations repeat one phrase: every iteration gets a phrase of its own ("COUNT", "p1",
 //     ..., "END"), so the game's per-phrase difficulty does not carry from one repeat to the next, and the average
@@ -72,10 +81,11 @@
 //   a simple bend given only as its peak ("bn" without "bnv"): a curve made up from the peak and the intent ("bt"):
 //     up at a third of the sustain, and so on (bend_shape)
 //   tap finger 0, slap 1, pluck 1 when set (-1 when not); pick direction 0 unless "pkd" is 1; vibrato strength 80
+//     (the game's own files have 40 too)
 //   the unpitched slide of the game's own files also sets the pitched slide bit: here, as the tools, it does not
 //   note hashes: the CRC-32 of the record (the game's own are of unknown make)
 //   conversion date: a fixed one, so that the same chart always gives the same bytes
-//   the part number: 1
+//   the part number: 1 (the game's own files number a second arrangement of a kind, a "lead2", 2)
 //   right-hand fingering ("rh") is only a bit of the mask; "fg" is the left hand finger; "ch", "sd" and a chord's
 //     "fn" have no place in a song file
 // Made up when the chart has none (sb_sng_facts.made says which): without "phrases" the chart has one level, cut
@@ -467,7 +477,7 @@ typedef struct {
 
 typedef struct {
   float t0, t1;
-  uint32_t id;
+  uint32_t id, seq;  // seq: its place in the chart, which decides among shapes that start together
 } shp;
 
 static int by_ev(const void *a, const void *b) {
@@ -483,7 +493,7 @@ static int by_anc(const void *a, const void *b) {
 }
 static int by_shp(const void *a, const void *b) {
   const shp *x = a, *y = b;
-  return x->t0 < y->t0 ? -1 : x->t0 > y->t0 ? 1 : x->t1 < y->t1 ? -1 : x->t1 > y->t1;
+  return x->t0 < y->t0 ? -1 : x->t0 > y->t0 ? 1 : x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
 // The first and last note time of the stretch [t0, t1), as the song file has them: *from is where the search goes on
@@ -509,6 +519,7 @@ static int level_build(song *s, uint32_t level, buf *b) {
   ev *e = 0;
   anc *a = 0;
   shp *h[2] = {0, 0};
+  float *reach[2] = {0, 0};
   uint32_t *count = 0, *count_played = 0;
   if (!parts) return fail(s, "out of memory");
   for (uint32_t i = 0; i < nparts; i++) {
@@ -546,12 +557,21 @@ static int level_build(song *s, uint32_t level, buf *b) {
     for (uint32_t k = 0; k < p->nanchors; k++) a[nanc++] = (anc){(float)p->anchors[k].t, p->anchors[k].fret, p->anchors[k].width};
     for (uint32_t k = 0; k < p->nshapes; k++) {
       int arp = p->shapes[k].arp != 0;
-      h[arp][nshp[arp]++] = (shp){(float)p->shapes[k].t0, (float)p->shapes[k].t1, p->shapes[k].id};
+      h[arp][nshp[arp]] = (shp){(float)p->shapes[k].t0, (float)p->shapes[k].t1, p->shapes[k].id, nshp[arp]};
+      nshp[arp]++;
     }
   }
   qsort(e, nev, sizeof *e, by_ev);
   qsort(a, nanc, sizeof *a, by_anc);
   qsort(h[0], nshp[0], sizeof **h, by_shp), qsort(h[1], nshp[1], sizeof **h, by_shp);
+  // the latest end of the shapes up to each one: a note is in the first shape that holds it, as in the game's own files
+  for (int k = 0; k < 2; k++) {
+    if (!(reach[k] = calloc(nshp[k] + 1, sizeof *reach[k]))) {
+      fail(s, "out of memory");
+      goto out;
+    }
+    for (uint32_t i = 0; i < nshp[k]; i++) reach[k][i] = i && reach[k][i - 1] > h[k][i].t1 ? reach[k][i - 1] : h[k][i].t1;
+  }
   uint32_t keep = 0;
   for (uint32_t i = 0; i < nanc; i++)  // one anchor a time
     if (!keep || a[i].t > a[keep - 1].t) a[keep++] = a[i];
@@ -570,8 +590,14 @@ static int level_build(song *s, uint32_t level, buf *b) {
     e[i].pi = iter_of(s, e[i].t);
     e[i].anchor = at_or_before(a, nanc, sizeof *a, e[i].t);
     for (int k = 0; k < 2; k++) {
-      int32_t x = at_or_before(h[k], nshp[k], sizeof **h, e[i].t);
-      e[i].shape[k] = x >= 0 && e[i].t < h[k][x].t1 ? x : -1;
+      // of the shapes that start by the note, the first that ends after it: the first whose reach is past it
+      int32_t x = at_or_before(h[k], nshp[k], sizeof **h, e[i].t), lo = 0, hi = x + 1;
+      while (lo < hi) {
+        int32_t mid = lo + (hi - lo) / 2;
+        if (reach[k][mid] > e[i].t) hi = mid;
+        else lo = mid + 1;
+      }
+      e[i].shape[k] = lo <= x ? lo : -1;
     }
     count[e[i].pi]++;
   }
@@ -579,9 +605,11 @@ static int level_build(song *s, uint32_t level, buf *b) {
   w32(b, level);
   // anchors
   w32(b, nanc);
-  float last_start = s->it[s->nit - 1].t;
+  // the last anchor ends where the "END" iteration starts, else with the song: as in the game's own files, which keep
+  // to it when the anchor starts there, or even after it
+  const iter *ending = !strcmp(s->it[s->nit - 1].name, "END") ? &s->it[s->nit - 1] : 0;
   for (uint32_t i = 0, from = 0; i < nanc; i++) {
-    float end = i + 1 < nanc ? a[i + 1].t : last_start > a[i].t ? last_start : s->length, first = NO_FIRST, last = NO_LAST;
+    float end = i + 1 < nanc ? a[i + 1].t : ending ? ending->t : s->length, first = NO_FIRST, last = NO_LAST;
     stretch(e, nev, &from, a[i].t, end, &first, &last);
     wf(b, a[i].t), wf(b, end), wf(b, first), wf(b, last);
     w8(b, a[i].fret), wz(b, 3), w32(b, (uint32_t)a[i].width), w32(b, iter_of(s, a[i].t));
@@ -750,7 +778,7 @@ static int level_build(song *s, uint32_t level, buf *b) {
   }
   ok = 1;
 out:
-  free(parts), free(e), free(a), free(h[0]), free(h[1]), free(count), free(count_played);
+  free(parts), free(e), free(a), free(h[0]), free(h[1]), free(reach[0]), free(reach[1]), free(count), free(count_played);
   return ok;
 }
 
@@ -789,12 +817,15 @@ static int frame_build(song *s, const sb_sng_opts *o) {
   s->nbeats = c->nbeats ? c->nbeats : (uint32_t)(length * 2) + 1;
   if (!c->nbeats) s->made |= SB_MADE_BEATS;
   if (!(s->beats = calloc(s->nbeats, sizeof *s->beats))) return fail(s, "out of memory");
-  int measure = 0, in = 0, seen = -1;
+  int measure = 0, in = 0, before = -1;
   for (uint32_t i = 0; i < s->nbeats; i++) {
     int m = c->nbeats ? c->beats[i].measure : i % 4 ? -1 : (int)(i / 4) + 1;
-    // a measure starts where its number first shows (some writers repeat it on the measure's other beats)
-    if (m >= 0 && m != seen) measure = seen = m, in = 0;
+    // a measure starts at a number that the beat before has not (some writers repeat it on the measure's other
+    // beats); a number again after -1 is a measure of its own (the game's own files number a count-in measure as
+    // the one after it)
+    if (m >= 0 && (!i || m != before)) measure = m, in = 0;
     else if (i) in++;
+    before = m;
     s->beats[i] = (beat){c->nbeats ? (float)c->beats[i].t : (float)i * 0.5f, measure, in};
   }
   float start = s->beats[0].t < first ? s->beats[0].t : first;
@@ -895,7 +926,8 @@ void sb_sng_facts_free(sb_sng_facts *f) {
 static int32_t midi_of(const song *s, const sb_template *t, int string) {
   static const int8_t open[SB_STRINGS] = {40, 45, 50, 55, 59, 64};
   if (t->frets[string] < 0) return -1;
-  return open[string] - (s->bass ? 12 : 0) + s->c->tuning[string] + t->frets[string];
+  // an open string sounds at the capo; a fretted note's fret is counted from the nut, as the chart has it
+  return open[string] - (s->bass ? 12 : 0) + s->c->tuning[string] + (t->frets[string] ? t->frets[string] : s->c->capo);
 }
 
 static int facts_fill(song *s, sb_sng_facts *f, uint32_t nchanges) {

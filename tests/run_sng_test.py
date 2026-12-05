@@ -15,7 +15,7 @@ tests/run_varc_test.py uses it), for every arrangement song file in them:
      carries must match exactly; the derived ones are reported with how many match (see the head of src/sng.c).
 With --feedpak (a real feedpak, a zip), every arrangement in it is built, read back and counted against the manifest.
 Always: made-up charts for every repair the reader makes, bad input that must be refused, and a fuzz run."""
-import argparse, collections, json, os, re, struct, subprocess, sys, tempfile, zipfile
+import argparse, bisect, collections, json, os, re, struct, subprocess, sys, tempfile, zipfile
 
 sys.dont_write_bytecode = True  # importing run_varc_test leaves nothing in the repository
 checks = 0
@@ -253,8 +253,9 @@ def to_wire(s, name):
             flat[k] += lvls[-1][k]
     tones = {"base": "tone0", "changes": [{"t": num(t["time"]), "name": "tone%d" % t["id"]} for t in s["tones"]]}
     arr = {"name": name, "tuning": [t["v"] for t in s["meta"]["tuning"]], "capo": max(s["meta"]["capo"], 0), **flat,
-           "templates": [{"name": cs(t["name"]), "displayName": cs(t["name"]), "arp": bool(t["mask"] & 1), "fingers": t["fingers"],
-                          "frets": t["frets"]} for t in s["templates"]],
+           # the template mask's "nop" bit is a "-nop" display name in the game's XML, which a converter keeps
+           "templates": [{"name": cs(t["name"]), "displayName": cs(t["name"]) + ("-nop" if t["mask"] & 2 else ""), "arp": bool(t["mask"] & 1),
+                          "fingers": t["fingers"], "frets": t["frets"]} for t in s["templates"]],
            "phrases": phrases, "tones": tones, "stats": {"not": "a key of the format"}}
     timeline = {"version": 1,
                 "beats": [{"time": num(b["time"]), "measure": b["measure"] if b["beat"] == 0 else -1} for b in s["beats"]],
@@ -338,7 +339,10 @@ class Tally:
 APPROX = {"note.flags", "note.mask.panel", "anchor.lastNoteTime", "handshape.lastNoteTime", "handshape.firstNoteTime", "pi.easy",
           "pi.medium", "pi.hard", "section.stringMask", "note.mask.slide-with-unpitched", "note.pick", "note.tap", "note.mask.accent-chord",
           "note.mask.chordnotes", "note.chordNotes", "note.mask.doublestop", "note.mask.other", "bend.unk", "meta.startTime",
-          "note.parent", "note.mask.child", "note.order", "meta.pointsPerNote", "anchor.firstNoteTime", "beat.measure", "beat.mask", "meta.firstBeatLength"}
+          "note.parent", "note.mask.child", "note.order", "meta.pointsPerNote", "anchor.firstNoteTime", "beat.measure", "beat.mask", "meta.firstBeatLength",
+          # not in the format: how strong a vibrato is ("vb" is a flag; whether there is one must match); which
+          # arrangement of its kind the chart is (a "lead2": part 2), which the manifest's SongPartition writes as 1 too
+          "note.vibrato.strength", "meta.part"}
 
 
 def cn_plain(rec):
@@ -361,9 +365,25 @@ def cn_same(a, b):
     return True
 
 
-def compare(a, b):
-    """a: the real song file, b: the one built from its JSON. A Tally of field -> same, compared."""
+def compare(a, b, tone_names=None, bass=False):
+    """a: the real song file, b: the one built from its JSON (tone_names: its tone ids' names, from the facts). A Tally of
+    field -> same, compared.
+
+    A level of the game's own files may hold notes, anchors and hand shapes in an iteration above that iteration's
+    hardest level. The game plays such an iteration at its hardest there, so they are never played, and the format's
+    phrases have no place for them: they are left out of the comparison, as is the end of an anchor that one of them
+    cut short.
+
+    The last anchor ends where an "END" phrase starts, else with the song; phrase names are not in the format, and the
+    writer names a last phrase without notes "END". Where the game's own file does not, that end is not compared.
+    A tone id past 3 (some of the game's older files have one) is not one of the manifest's four tones: those changes
+    are not compared."""
     t = Tally()
+    top = [a["phrases"][it["phraseId"]]["maxDifficulty"] for it in a["pis"]]
+    starts = [it["time"] for it in a["pis"]]
+    iter_at = lambda x: max(bisect.bisect_right(starts, x) - 1, 0)
+    last_name = lambda s: cs(s["phrases"][s["pis"][-1]["phraseId"]]["name"]).upper()
+    ends_alike = (last_name(a) == "END") == (last_name(b) == "END")
     t.add("beats.count", len(a["beats"]) == len(b["beats"]))
     for x, y in zip(a["beats"], b["beats"]):
         for k in ("time", "beat", "pi"):
@@ -372,8 +392,10 @@ def compare(a, b):
             t.add("beat." + k, x[k] == y[k])
     t.add("templates.count", len(a["templates"]) == len(b["templates"]))
     for x, y in zip(a["templates"], b["templates"]):
-        for k in ("mask", "frets", "fingers", "notes", "name"):
+        for k in ("mask", "frets", "fingers", "name"):
             t.add("template." + k, x[k] == y[k])
+        # a bass's has four strings: the game's own files have junk past them (a fret less one, say)
+        t.add("template.notes", x["notes"][:4 if bass else 6] == y["notes"][:4 if bass else 6])
     t.add("pis.count", len(a["pis"]) == len(b["pis"]))
     for x, y in zip(a["pis"], b["pis"]):
         t.add("pi.time", x["time"] == y["time"])
@@ -385,39 +407,79 @@ def compare(a, b):
     for x, y in zip(a["sections"], b["sections"]):
         for k in ("name", "number", "startTime", "endTime", "startPi", "endPi", "stringMask"):
             t.add("section." + k, x[k] == y[k])
-    t.add("tones", a["tones"] == b["tones"])
+    # a tone change's id is the place of its tone's name among the names in the order they first show: the names
+    # (here "toneN" for the real id N) must match
+    name = (lambda x: tone_names[x["id"]]) if tone_names is not None else (lambda x: "tone%d" % x["id"])
+    t.add("tones", [(x["time"], "tone%d" % x["id"]) for x in a["tones"] if x["id"] < 4] == [(x["time"], name(x)) for x in b["tones"]])
     t.add("levels.count", len(a["levels"]) == len(b["levels"]))
     for la, lb in zip(a["levels"], b["levels"]):
+        played = lambda pi, level=la["difficulty"]: top[pi] >= level
         t.add("level.difficulty", la["difficulty"] == lb["difficulty"])
-        t.add("anchors.count", len(la["anchors"]) == len(lb["anchors"]))
-        for x, y in zip(la["anchors"], lb["anchors"]):
-            for k in ("time", "endTime", "firstNoteTime", "lastNoteTime", "fret", "width", "pi"):
-                t.add("anchor." + k, x[k] == y[k])
-        t.add("anchorExts.count", len(la["anchorExts"]) == len(lb["anchorExts"]))
-        for x, y in zip(la["anchorExts"], lb["anchorExts"]):
+        # two anchors at one time (an older file of the game's has them, alike): the first, as the writer keeps
+        ra = [x for i, x in enumerate(la["anchors"]) if not i or x["time"] != la["anchors"][i - 1]["time"]]
+        anchors = [(x, played(ra[i + 1]["pi"]) if i + 1 < len(ra) else ends_alike) for i, x in enumerate(ra) if played(x["pi"])]
+        # an anchor wider than the frets (one of the game's files has a 75): the reader makes it 24
+        width = lambda v: min(v, 24)
+        t.add("anchors.count", len(anchors) == len(lb["anchors"]))
+        for (x, end_kept), y in zip(anchors, lb["anchors"]):
+            for k in ("time", "endTime", "firstNoteTime", "lastNoteTime", "fret", "pi"):
+                if k != "endTime" or end_kept:
+                    t.add("anchor." + k, x[k] == y[k])
+            t.add("anchor.width", width(x["width"]) == width(y["width"]))
+        # a note's anchor, and the hand shape it is in, may be one left out above: then those are not compared
+        anchor_times = [x["time"] for x in ra]
+        hand_played = lambda n: played(ra[max(bisect.bisect_right(anchor_times, n["time"]) - 1, 0)]["pi"]) if ra else True
+        # slides that end together: in the order of their notes, which is the writer's
+        exts = lambda l: sorted(l, key=lambda x: (round(x["time"], 3), x["fret"]))
+        ea = exts(x for x in la["anchorExts"] if played(iter_at(x["time"])))
+        t.add("anchorExts.count", len(ea) == len(lb["anchorExts"]))
+        for x, y in zip(ea, exts(lb["anchorExts"])):
             t.add("anchorExt.time", abs(x["time"] - y["time"]) < 1e-4)
             t.add("anchorExt.fret", x["fret"] == y["fret"])
+        shape = lambda lst, i: (lst[i]["startTime"], lst[i]["endTime"], lst[i]["chordId"]) if i != -1 else None
         for key in ("handshapes", "arpeggios"):
-            t.add(key + ".count", len(la[key]) == len(lb[key]))
-            for x, y in zip(la[key], lb[key]):
+            ha = [x for x in la[key] if played(iter_at(x["startTime"]))]
+            t.add(key + ".count", len(ha) == len(lb[key]))
+            for x, y in zip(ha, lb[key]):
                 for k in ("chordId", "startTime", "endTime", "firstNoteTime", "lastNoteTime"):
                     t.add("handshape." + k, x[k] == y[k])
-        t.add("notes.count", len(la["notes"]) == len(lb["notes"]))
-        if len(la["notes"]) != len(lb["notes"]):
+        notes = [n for n in la["notes"] if played(n["pi"])]
+        t.add("notes.count", len(notes) == len(lb["notes"]))
+        if len(notes) != len(lb["notes"]):
             continue
-        # notes at one time are in an order of the writer's choosing: by string here
+        # notes at one time are in an order of the writer's choosing: by string here. So a next or previous note is
+        # known by its time and whether it is a chord, and the notes of one time are compared together: which of them
+        # links on to the next time is the order's
         key = lambda n: (n["time"], n["chordId"] == -1, n["string"])
-        na, nb = sorted(la["notes"], key=key), sorted(lb["notes"], key=key)
-        t.add("note.order", [key(n) for n in la["notes"]] == [key(n) for n in lb["notes"]])
-        ia = {id(n): i for i, n in enumerate(la["notes"])}
-        ib = {id(n): i for i, n in enumerate(lb["notes"])}
-        ref = lambda notes, i: None if i == -1 else key(notes[i])
+        na, nb = sorted(notes, key=key), sorted(lb["notes"], key=key)
+        t.add("note.order", [key(n) for n in notes] == [key(n) for n in lb["notes"]])
+        ref = lambda notes, i: () if i == -1 else key(notes[i])[:2]
+        links = {}
+        for k in ("next", "prev"):
+            for side, (lst, sel) in enumerate(((la["notes"], na), (lb["notes"], nb))):
+                for n in sel:
+                    links.setdefault((k, key(n)[:2]), ([], []))[side].append(ref(lst, n[k]))
+        # a left hand finger is -1 to 4 in the format: one of the game's own files has a -2
+        hand = lambda v: v if 0 <= v <= 4 else -1
         for x, y in zip(na, nb):
-            for k in ("time", "string", "fret", "anchorFret", "anchorWidth", "chordId", "pi", "fp", "slideTo", "slideUnpitchTo", "leftHand",
-                      "sustain", "maxBend", "vibrato", "slap", "pluck", "flags", "pick", "tap"):
+            for k in ("time", "string", "fret", "chordId", "pi", "slideTo", "slideUnpitchTo", "sustain", "maxBend", "slap", "pluck", "flags", "pick",
+                      "tap"):
                 t.add("note." + k, x[k] == y[k])
-            for k in ("next", "prev", "parent"):
-                t.add("note." + k, ref(la["notes"], x[k]) == ref(lb["notes"], y[k]))
+            if hand_played(x):
+                t.add("note.anchorFret", x["anchorFret"] == y["anchorFret"])
+                t.add("note.anchorWidth", width(x["anchorWidth"]) == width(y["anchorWidth"]))
+            # the hand shape a note is in, by its times and template (its place in the list is the list's)
+            for k, key_ in enumerate(("handshapes", "arpeggios")):
+                sa = x["fp"][k] != -1 and played(iter_at(la[key_][x["fp"][k]]["startTime"]))
+                if sa or x["fp"][k] == -1:
+                    t.add("note.fp", shape(la[key_], x["fp"][k]) == shape(lb[key_], y["fp"][k]))
+            t.add("note.leftHand", hand(x["leftHand"]) == hand(y["leftHand"]))
+            t.add("note.vibrato", bool(x["vibrato"]) == bool(y["vibrato"]))
+            t.add("note.vibrato.strength", x["vibrato"] == y["vibrato"])
+            for k in ("next", "prev"):
+                ga, gb = links[k, key(x)[:2]]
+                t.add("note." + k, sorted(ga) == sorted(gb))
+            t.add("note.parent", (x["parent"] != -1 and key(la["notes"][x["parent"]])) == (y["parent"] != -1 and key(lb["notes"][y["parent"]])))
             t.add("note.bends", len(x["bends"]) == len(y["bends"]) and
                   all(abs(p["time"] - q["time"]) < 1e-4 and p["step"] == q["step"] for p, q in zip(x["bends"], y["bends"])))
             ca = a["chordNotes"][x["chordNoteId"]] if x["chordNoteId"] != -1 else None
@@ -442,7 +504,7 @@ def compare(a, b):
             if d and verbose:
                 print("      mask %08x vs %08x at %.3f level %d chord %d" % (x["mask"], y["mask"], x["time"], la["difficulty"], x["chordId"]))
         for k in ("notesNoIgnored", "notesInIter"):
-            t.add("level." + k, la[k] == lb[k])
+            t.add("level." + k, [v for i, v in enumerate(la[k]) if played(i)] == [v for i, v in enumerate(lb[k]) if played(i)])
     ma, mb = a["meta"], b["meta"]
     for k in ("maxScore", "maxNotes", "maxNotesNoIgnored", "firstBeatLength", "capo", "part", "songLength", "tuning", "firstNoteTime",
               "firstNoteTime2", "maxDifficulty", "startTime"):
@@ -495,7 +557,7 @@ def samples_test(tool, tools_dir, samples):
             f = facts(info)
             ok(f["repairs"][0].startswith("0"), "%s: %s: nothing to repair in a converted chart: %s" % (name, entry, f["repairs"]))
             ok(f["made"] == [""], "%s: %s: and nothing to make up: %s" % (name, entry, f["made"]))
-            t = compare(s, b)
+            t = compare(s, b, {int(x.split(" ", 1)[0]): x.split(" ", 1)[1] for x in f["tone"]}, bool(bass))
             print("%s %s: %d levels, %d iterations, %d notes at the top" % (name, os.path.basename(entry), len(s["levels"]), len(s["pis"]),
                                                                            int(s["meta"]["maxNotes"])))
             bad = show(t, "    ") if verbose else [k for k, (x, n) in t.t.items() if x != n and k not in APPROX]
@@ -509,8 +571,9 @@ def samples_test(tool, tools_dir, samples):
             ok(int(m.group(1)) + int(m.group(2)) == int(s["meta"]["maxNotes"]) == int(m.group(6)), "facts: notes at the top are the metadata's")
             ok(int(m.group(3)) == int(s["meta"]["maxNotes"] - s["meta"]["maxNotesNoIgnored"]), "facts: ignored notes")
             tech = int(f["notes"][0].split()[-1], 16)
-            ok(bool(tech & 1) == any(n["bends"] for n in notes), "facts: bends")
-            ok(bool(tech & 2) == any(n["slideTo"] != -1 for n in notes), "facts: slides")
+            ok(bool(tech & 1) == (any(n["bends"] for n in notes) or any(x["count"] for c in s["chordNotes"] for x in c["bends"])), "facts: bends")
+            ok(bool(tech & 2) == (any(n["slideTo"] != -1 for n in notes) or any(x != -1 for c in s["chordNotes"] for x in c["slideTo"])),
+               "facts: slides")
             total.merge(t)
     print("%d arrangement song files: layout exact; %d round trips compared, %d refused (seven strings)" % (files, files - refused, refused))
     print("round trip, all files together (fields not listed match everywhere):")
@@ -684,6 +747,22 @@ def made_up_test(tool):
     ok([c["chordId"] for c in ch] == [1, 1, 0] and len(s["levels"][0]["handshapes"]) == 2 and ch[0]["fp"][0] == 0 and ch[1]["fp"][0] == 0, "made shapes hold the chords")
     s, f = built(vary(notes=list(reversed(BASE["notes"])), anchors=list(reversed(BASE["anchors"]))))
     ok(count(f, "lists sorted") == 2 and [n["time"] for n in s["levels"][0]["notes"]] == sorted(n["time"] for n in s["levels"][0]["notes"]), "sorted")
+    # as the game's own files: an open string sounds at the capo; a bend point a little before its note; a note in
+    # the first hand shape that holds it, shapes that start together in the chart's order; a measure number again after
+    # -1 starts a measure
+    s, f = built(vary(capo=2, templates=[{"name": "x", "frets": [0, 2, -1, -1, -1, -1]}], chords=[{"t": 3.0, "id": 0}, {"t": 3.2, "id": 0}],
+                      handshapes=[{"chord_id": 0, "start_time": 2.9, "end_time": 4.0}, {"chord_id": 0, "start_time": 2.9, "end_time": 3.1},
+                                  {"chord_id": 0, "start_time": 3.1, "end_time": 3.5}],
+                      notes=[{"t": 1.5, "s": 1, "f": 5, "sus": 0.4, "bn": 1, "bnv": [{"t": -0.001, "v": 1}, {"t": 0.2, "v": 0}]},
+                             {"t": 0.0005, "s": 0, "f": 5, "sus": 0.4, "bn": 1, "bnv": [{"t": -0.001, "v": 1}, {"t": 0.2, "v": 0}]}]),
+                 {"beats": [{"time": 0.5 * i, "measure": [1, -1, -1, -1, 1, -1, -1, -1, 2][i % 9]} for i in range(9)]}, 10)
+    ok(s["templates"][0]["notes"][:2] == [42, 47], "a capo's open string: %s" % s["templates"][0]["notes"])
+    n = [n for n in s["levels"][0]["notes"] if n["time"] == 1.5][0]
+    ok([round(x["time"] - 1.5, 4) for x in n["bends"]] == [-0.001, 0.2] and count(f, "items skipped") == 1, "bend points: %s" % f["repairs"])
+    hs = s["levels"][0]["handshapes"]
+    ok([(h["startTime"], h["endTime"]) for h in hs] == [(f32(2.9), 4.0), (f32(2.9), f32(3.1)), (f32(3.1), 3.5)], "shapes in the chart's order")
+    ok([n["fp"][0] for n in s["levels"][0]["notes"] if n["chordId"] != -1] == [0, 0], "a chord in the first shape that holds it")
+    ok([(b["measure"], b["beat"]) for b in s["beats"]] == [(1, 0), (1, 1), (1, 2), (1, 3), (1, 0), (1, 1), (1, 2), (1, 3), (2, 0)], "measures")
     s, f = built(vary(anchors=[], handshapes=[], chords=[], notes=[{"t": 1, "s": 0, "f": 3}, {"t": 2, "s": 0, "f": 5}, {"t": 3, "s": 0, "f": 9}, {"t": 4, "s": 0, "f": 0},
                                                       {"t": 5, "s": 0, "f": 10}, {"t": 6, "s": 0, "f": 2}]))
     ok([(a["time"], a["fret"]) for a in s["levels"][0]["anchors"]] == [(1.0, 3), (3.0, 9), (6.0, 2)], "an anchor a hand position: %s" %
