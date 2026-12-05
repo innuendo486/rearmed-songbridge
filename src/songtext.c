@@ -27,9 +27,14 @@
 //   lacks is shown as it is.
 // - Tones are the game's own tone objects, passed through as JSON text; only their syntax is checked (one that is
 //   not an object would break the manifest, and is left out). The manifest names tones by their "Key": Tone_Base
-//   and Tone_A to Tone_D hold keys of objects in its "Tones". The .hsan has no tones. Without tones an arrangement
-//   gets one of an amp and a cabinet alone, taken from the DLC's tones (abbadanc_clean: Amp_TW22 +
-//   Cab_TW112C_57_Edge; abbadanc_bass: Bass_Amp_LT25B + Bass_Cab_AT1150BC_Tube_Cone), without their pedals.
+//   and Tone_A to Tone_D hold keys of objects in its "Tones" (and Tone_E to Tone_Z, which only rearmed-mods'
+//   Seven-String Guitar reads, when asked for: after Tone_D, out of the ordinal order). The .hsan has no tones.
+//   Without tones an arrangement gets one of an amp and a cabinet alone, taken from the DLC's tones (abbadanc_clean:
+//   Amp_TW22 + Cab_TW112C_57_Edge; abbadanc_bass: Bass_Amp_LT25B + Bass_Cab_AT1150BC_Tube_Cone), without their pedals.
+// - An RS Extended Range native arrangement (a 7/8-string guitar, a 5/6-string bass) has the native format's marker,
+//   "ExtendedRange": {"Version": 1}, in its manifest and its .hsan attributes, and a Tuning of string0 to stringN-1
+//   (lowest first, from the instrument's own standard), as DotCharter's exports have them. Its ChordTemplates keep
+//   six strings: the game's slots (songtext.h's sb_chord_template), as DotCharter writes them.
 // - Nothing is refused but a song without arrangements (songtext.h): names are cut down to what an entry's name may
 //   hold and numbered apart, numbers no song has are clamped, list items that point nowhere fall back or are left
 //   out. All of it by rules that depend on the facts alone, so the texts stay the same.
@@ -627,11 +632,17 @@ static void levels(js *j, const char *k, const sb_level_ids *l, uint32_t n) {
   jclose(j, '}');
 }
 
+// The strings of an RS Extended Range native arrangement, 0 for the game's own
+static int native_of(const sb_arr_info *a) {
+  int n = a->native_strings, bass = arr_type(a) == SB_ARR_BASS;
+  return (bass ? n == 5 || n == 6 : n == 7 || n == 8) ? n : 0;
+}
+
 static void props(js *j, const sb_song_info *s, uint32_t i) {
   const sb_arr_info *a = &s->arr[i];
   const sb_arr_props *p = &a->props;
   int path = arr_path(a), standard = 1;
-  for (int n = 0; n < 6; n++) standard &= !a->tuning[n];
+  for (int n = 0; n < (native_of(a) ? native_of(a) : 6); n++) standard &= !a->tuning[n];
   key(j, "ArrangementProperties"), jopen(j, '{');
   kint(j, "barreChords", !!p->barre_chords), kint(j, "bassPick", !!p->bass_pick), kint(j, "bends", !!p->bends);
   kint(j, "bonusArr", !!a->bonus), kint(j, "doubleStops", !!p->double_stops), kint(j, "dropDPower", !!p->drop_d_power);
@@ -758,7 +769,13 @@ static void tones(js *j, const sb_arr_info *a) {
   if (a->tone_base) jstr(j->o, a->tone_base);
   else if (first == n) jstr(j->o, bass ? TONE_BASS : TONE_GUITAR);
   else ch(j->o, '"'), put(j->o, t0.key, t0.klen), ch(j->o, '"');  // as its own text has it
-  kstr(j, "Tone_C", a->tone_c), kstr(j, "Tone_D", a->tone_d), kstr(j, "Tone_Multiplayer", a->tone_multiplayer);
+  kstr(j, "Tone_C", a->tone_c), kstr(j, "Tone_D", a->tone_d);
+  for (uint32_t i = 0; a->tone_more && i < a->ntone_more && i < 22; i++) {
+    char tk[] = "Tone_E";
+    tk[5] = (char)('E' + i);
+    if (a->tone_more[i]) kstr(j, tk, a->tone_more[i]);
+  }
+  kstr(j, "Tone_Multiplayer", a->tone_multiplayer);
   key(j, "Tones"), jopen(j, '[');
   for (uint32_t i = first; i < n; i++)
     if (tone_parse(a->tone[i], &t)) el(j), put(j->o, t.p, t.n);
@@ -809,6 +826,7 @@ static void attributes(js *j, const sb_song_info *s, const names *r, uint32_t i,
     jclose(j, ']');
   }
   if (inst) knum(j, "EasyMastery", hard > 0 ? a->notes_easy / hard : 0);
+  if (inst && native_of(a)) key(j, "ExtendedRange"), jopen(j, '{'), kint(j, "Version", 1), jclose(j, '}');
   if (full) {
     char cap[SB_NAME_MAX + 1];
     memcpy(cap, name, sizeof cap);
@@ -860,7 +878,7 @@ static void attributes(js *j, const sb_song_info *s, const names *r, uint32_t i,
   if (inst && full) kint(j, "TargetScore", 100000), levels(j, "Techniques", a->techniques, a->ntechnique_levels), tones(j, a);
   if (inst) {
     key(j, "Tuning"), jopen(j, '{');
-    for (int n = 0; n < 6; n++) {
+    for (int n = 0, strings = native_of(a) ? native_of(a) : 6; n < strings; n++) {
       char sk[] = "string0";
       sk[6] = (char)('0' + n);
       kint(j, sk, a->tuning[n]);

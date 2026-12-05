@@ -16,6 +16,10 @@ typedef struct sb_feedsong sb_feedsong;
 
 // Not 0: each entry made is said on stderr (off unless whoever serves the songs turns it on)
 extern int sb_feedsong_log;
+// The most tones an arrangement's changes may name: 4 (the default), the game's own Tone_A to Tone_D, a change to a
+// fifth left out; up to 26, Tone_E to Tone_Z too, which rearmed-mods' Seven-String Guitar plays (a game without it
+// leaves a change to those out as well). Set before the first package is opened.
+extern int sb_feedsong_tones;
 
 // The game's codebook library when it can be had, else 0 (then a package's audio cannot be made). Asked for when
 // audio is first made, from any thread.

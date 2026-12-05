@@ -1,7 +1,7 @@
 // The chart reader and song file writer (src/chart.c, src/sng.c) without a game. tests/run_sng_test.py drives this.
 //   sngtest unpack mac|pc IN.sng OUT        a song file's plain payload
 //   sngtest pack mac|pc IN OUT.sng          a payload as a song file
-//   sngtest build mac|pc ARR.json TIMELINE.json|- OUT.sng [LENGTH [BASS]]
+//   sngtest build mac|pc ARR.json TIMELINE.json|- OUT.sng [LENGTH [BASS [EXTENDED [TONES]]]]
 //                                           the song file of an arrangement; prints what the manifest needs, or
 //                                           "none: REASON" and exit 3
 //   sngtest fuzz ARR.json N [SEED]          N damaged copies of the file are read and built: none may crash
@@ -53,7 +53,8 @@ static int build(int argc, char **argv) {
   size_t n, tn = 0, out_n = 0, mac_n = 0;
   char err[256];
   uint8_t *json = slurp(argv[3], &n), *tl = strcmp(argv[4], "-") ? slurp(argv[4], &tn) : 0;
-  sb_sng_opts o = {argc > 6 ? atof(argv[6]) : 0, argc > 7 ? atoi(argv[7]) : -1};
+  sb_sng_opts o = {argc > 6 ? atof(argv[6]) : 0, argc > 7 ? atoi(argv[7]) : -1, argc > 8 ? atoi(argv[8]) : 0,
+                   argc > 9 ? atoi(argv[9]) : 0};
   sb_chart *c = sb_chart_parse((const char *)json, n, (const char *)tl, tn, err, sizeof err);
   if (!c) {
     printf("none: %s\n", err);
@@ -77,8 +78,8 @@ static int build(int argc, char **argv) {
   free(again), free(other), free(p), free(q);
   spit(argv[5], sng, out_n);
   repairs_print(c);
-  printf("bass %d strings %d capo %d cents %.1f tuning %d %d %d %d %d %d\n", f.bass, f.strings, f.capo, f.cents, f.tuning[0], f.tuning[1],
-         f.tuning[2], f.tuning[3], f.tuning[4], f.tuning[5]);
+  printf("bass %d strings %d capo %d cents %.1f tuning %d %d %d %d %d %d native %d\n", f.bass, f.strings, f.capo, f.cents, f.tuning[0],
+         f.tuning[1], f.tuning[2], f.tuning[3], f.tuning[4], f.tuning[5], f.native);
   printf("max_difficulty %d song_length %.3f first_beat %.3f first_note %.3f last_note %.3f\n", f.max_difficulty, f.song_length,
          f.first_beat, f.first_note, f.last_note);
   printf("notes %u chords %u ignored %u easy %u medium %u hard %u points %.6f techniques %x\n", f.notes, f.chords, f.ignored, f.notes_easy,
@@ -94,8 +95,9 @@ static int build(int argc, char **argv) {
     printf("section %u %s %d %.3f %.3f iters %u %u\n", i, f.sections[i].name, f.sections[i].number, f.sections[i].t, f.sections[i].end,
            f.sections[i].first_iter, f.sections[i].last_iter);
   for (uint32_t i = 0; i < f.ntemplates; i++)
-    printf("template %u [%s] arp %d midi %d %d %d %d %d %d\n", i, f.templates[i].name, f.templates[i].arp, f.templates[i].midi[0],
-           f.templates[i].midi[1], f.templates[i].midi[2], f.templates[i].midi[3], f.templates[i].midi[4], f.templates[i].midi[5]);
+    printf("template %u [%s] arp %d midi %d %d %d %d %d %d %d %d\n", i, f.templates[i].name, f.templates[i].arp,
+           f.templates[i].midi[0], f.templates[i].midi[1], f.templates[i].midi[2], f.templates[i].midi[3], f.templates[i].midi[4],
+           f.templates[i].midi[5], f.templates[i].midi[6], f.templates[i].midi[7]);
   printf("uses %u\n", f.nuses);
   for (uint32_t i = 0; i < f.ntones; i++) printf("tone %u %s\n", i, f.tones[i]);
   for (uint32_t i = 0; i < f.nchanges; i++) printf("change %.3f %u\n", f.changes[i].t, f.changes[i].id);

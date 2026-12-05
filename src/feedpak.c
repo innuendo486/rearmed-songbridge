@@ -303,10 +303,109 @@ static const char *codec_of(const char *file) {
   return 0;
 }
 
+// --- a YAML node as JSON text ------------------------------------------------------------------------------------
+typedef struct {
+  char *p;
+  size_t n, cap;
+  int bad;
+} jbuf;
+
+static void jput(jbuf *b, const char *s, size_t k) {
+  if (b->bad) return;
+  if (b->n + k + 1 > b->cap) {
+    size_t cap = b->cap ? b->cap * 2 : 256;
+    while (cap < b->n + k + 1) cap *= 2;
+    char *q = cap <= (16u << 20) ? realloc(b->p, cap) : 0;  // a tones object is small: more is no manifest's
+    if (!q) {
+      b->bad = 1;
+      return;
+    }
+    b->p = q, b->cap = cap;
+  }
+  memcpy(b->p + b->n, s, k);
+  b->p[b->n += k] = 0;
+}
+
+// 1 when s[0..k) is a JSON number as it is written (no locale's: the game's is not this file's to know)
+static int json_number(const char *s, size_t k) {
+  size_t i = 0;
+  if (i < k && s[i] == '-') i++;
+  if (i == k || s[i] < '0' || s[i] > '9') return 0;
+  if (s[i] == '0') i++;
+  else
+    while (i < k && s[i] >= '0' && s[i] <= '9') i++;
+  if (i < k && s[i] == '.') {
+    if (++i == k || s[i] < '0' || s[i] > '9') return 0;
+    while (i < k && s[i] >= '0' && s[i] <= '9') i++;
+  }
+  if (i < k && (s[i] == 'e' || s[i] == 'E')) {
+    if (++i < k && (s[i] == '+' || s[i] == '-')) i++;
+    if (i == k || s[i] < '0' || s[i] > '9') return 0;
+    while (i < k && s[i] >= '0' && s[i] <= '9') i++;
+  }
+  return i == k;
+}
+
+static void jstring(jbuf *b, const char *s, size_t k) {
+  jput(b, "\"", 1);
+  for (size_t i = 0; i < k; i++) {
+    unsigned char c = (unsigned char)s[i];
+    char esc[8];
+    if (c == '"' || c == '\\') esc[0] = '\\', esc[1] = (char)c, jput(b, esc, 2);
+    else if (c < 0x20) {
+      static const char hex[] = "0123456789abcdef";
+      memcpy(esc, "\\u00", 4), esc[4] = hex[c >> 4], esc[5] = hex[c & 15], jput(b, esc, 6);
+    } else {
+      jput(b, (const char *)&s[i], 1);
+    }
+  }
+  jput(b, "\"", 1);
+}
+
+static void yaml_json(yaml_document_t *d, yaml_node_t *n, jbuf *b, int depth) {
+  if (!n || depth > 32) {
+    jput(b, "null", 4);
+    return;
+  }
+  if (n->type == YAML_MAPPING_NODE) {
+    jput(b, "{", 1);
+    int first = 1;
+    for (yaml_node_pair_t *q = n->data.mapping.pairs.start; q < n->data.mapping.pairs.top; q++) {
+      yaml_node_t *k = yaml_document_get_node(d, q->key);
+      if (!k || k->type != YAML_SCALAR_NODE) continue;  // a key that is no text has no place in JSON
+      if (!first) jput(b, ",", 1);
+      first = 0;
+      jstring(b, (const char *)k->data.scalar.value, k->data.scalar.length);
+      jput(b, ":", 1);
+      yaml_json(d, yaml_document_get_node(d, q->value), b, depth + 1);
+    }
+    jput(b, "}", 1);
+  } else if (n->type == YAML_SEQUENCE_NODE) {
+    jput(b, "[", 1);
+    for (yaml_node_item_t *it = n->data.sequence.items.start; it < n->data.sequence.items.top; it++) {
+      if (it > n->data.sequence.items.start) jput(b, ",", 1);
+      yaml_json(d, yaml_document_get_node(d, *it), b, depth + 1);
+    }
+    jput(b, "]", 1);
+  } else if (n->type == YAML_SCALAR_NODE) {
+    const char *s = (const char *)n->data.scalar.value;
+    size_t k = n->data.scalar.length;
+    if (n->data.scalar.style != YAML_PLAIN_SCALAR_STYLE) jstring(b, s, k);
+    else if (!k || (k == 1 && *s == '~') || (k == 4 && !strncasecmp(s, "null", 4))) jput(b, "null", 4);
+    else if ((k == 4 && !strncasecmp(s, "true", 4)) || (k == 5 && !strncasecmp(s, "false", 5)))
+      jput(b, k == 4 ? "true" : "false", k);
+    else if (json_number(s, k)) jput(b, s, k);
+    else jstring(b, s, k);
+  } else {
+    jput(b, "null", 4);
+  }
+}
+
 static void manifest_free(sb_manifest *m) {
   free(m->title), free(m->artist), free(m->album), free(m->album_artist), free(m->mbid), free(m->isrc);
   free(m->cover), free(m->preview), free(m->lyrics), free(m->timeline);
-  for (uint32_t i = 0; i < m->narr; i++) free(m->arr[i].id), free(m->arr[i].name), free(m->arr[i].file), free(m->arr[i].type);
+  for (uint32_t i = 0; i < m->narr; i++)
+    free(m->arr[i].id), free(m->arr[i].name), free(m->arr[i].file), free(m->arr[i].type), free(m->arr[i].tones);
   for (uint32_t i = 0; i < m->nstems; i++) free(m->stem[i].id), free(m->stem[i].file), free(m->stem[i].codec);
   free(m->arr), free(m->stem);
   memset(m, 0, sizeof *m);
@@ -408,13 +507,22 @@ static int manifest_read(sb_pak *p, const uint8_t *y, size_t n, char *err, size_
         semis[s] = (int)x;
       }
       if (good) {
-        r->strings = (int)k;
+        r->strings = (int)k, r->tuned = 1;
         memcpy(r->tuning, semis, sizeof semis);
       } else {
         warn(p, "%s: a tuning that is not 4 to 8 semitone steps: read as standard", what);
       }
     } else if (tun) {
       warn(p, "%s: a tuning that is no list: read as standard", what);
+    }
+    yaml_node_t *tones = at(&d, a, "tones");
+    if (tones && tones->type == YAML_MAPPING_NODE) {
+      jbuf jb = {0};
+      yaml_json(&d, tones, &jb, 0);
+      if (jb.bad) free(jb.p), warn(p, "%s: its tones are too large: the chart's are used", what);
+      else r->tones = jb.p;
+    } else if (tones) {
+      warn(p, "%s: tones that are no mapping: the chart's are used", what);
     }
     if (number(&d, a, "capo", &v) && v >= 0 && v <= 24) r->capo = (int)v;
     if (number(&d, a, "centOffset", &v) && v >= -2400 && v <= 2400) r->cents = v;

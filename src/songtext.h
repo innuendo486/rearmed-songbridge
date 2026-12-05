@@ -42,7 +42,7 @@ typedef struct sb_man_section {
 typedef struct sb_chord_template {
   int id;            // its index among the song file's chord templates
   const char *name;  // "Bmin"; 0: ""
-  int8_t fingers[6], frets[6];  // per string, low E first; -1: not played
+  int8_t fingers[6], frets[6];  // per string, low E first (an extended instrument's: by the game's slots); -1: not played
 } sb_chord_template;
 
 // "At this difficulty level, this phrase iteration uses these": chord template ids (Chords) or technique ids
@@ -78,7 +78,11 @@ typedef struct sb_arr_info {
   // A bonus or an alternate arrangement. One arrangement represents its path: the first on it that is neither;
   // a later one counts as an alternate whether it says so or not.
   uint8_t bonus, alternate;
-  int tuning[6];              // semitones from standard, lowest string first (a bass: the last two 0)
+  int tuning[8];              // semitones from standard, lowest string first (a bass: the last two 0)
+  // An RS Extended Range native arrangement (a 7/8-string guitar, a 5/6-string bass; its song file an SNXR chart):
+  // its strings (tuning[0..strings), from the instrument's own standard, lowest first), written with the native
+  // format's marker ("ExtendedRange": {"Version": 1}) and a Tuning of that many strings. 0: the game's own six.
+  int native_strings;
   int capo;                   // fret; 0: none
   double cents;               // cent offset from A440
   double tempo;               // average, beats per minute. 0: 120
@@ -108,6 +112,10 @@ typedef struct sb_arr_info {
   uint32_t ntones;
   const char *tone_base;  // Tone_Base: the "Key" of the tone the arrangement starts with. 0: the first tone's
   const char *tone_a, *tone_b, *tone_c, *tone_d;  // Tone_A to Tone_D: the keys of the tones it changes between. 0: ""
+  // Tone_E, Tone_F and on (to Tone_Z): the keys of more tones it changes between, which rearmed-mods' Seven-String
+  // Guitar plays (the game itself has none past Tone_D). Fields that are 0 or past the 22nd are not written.
+  const char *const *tone_more;
+  uint32_t ntone_more;
   const char *tone_multiplayer;                   // Tone_Multiplayer. 0: ""
 } sb_arr_info;
 

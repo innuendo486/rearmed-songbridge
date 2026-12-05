@@ -29,6 +29,9 @@ int32_t sb_varc_tail(const uint8_t *block, size_t n);
 // The archive of entries e[0..n) in that order (names and sizes are copied; read and ctx must outlive it), or 0
 sb_varc *sb_varc_build(const sb_ventry *e, uint32_t n, sb_vread read, void *ctx);
 int64_t sb_varc_size(const sb_varc *v);
+// The magic PSXR in place of PSAR: an RS Extended Range native package (its song files may be SNXR charts), which
+// only an edition with the native format's support (rearmed-mods' Seven-String Guitar) opens. Before it is read.
+void sb_varc_native(sb_varc *v);
 // n bytes at off, from any thread: the bytes read, 0 at or past the end, -1 for an error
 int64_t sb_varc_read(sb_varc *v, void *buf, uint64_t n, int64_t off);
 // Forgets the packed last blocks made so far (they are made again when read)

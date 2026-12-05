@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "feedsong.h"
+#include "sng.h"
 #include "psarc.h"
 #ifdef SB_TEST  // tests/sbtest.c starts it, for either edition
 #include "rc_file.h"
@@ -149,6 +150,38 @@ static const sb_books *books(void) {
   return game_books.n ? &game_books : 0;
 }
 #endif
+
+// --- settings --------------------------------------------------------------------------------------------------------
+// ~/Library/Application Support/RS Re-ARMed/songbridge.ini (RS_SONGBRIDGE_SETTINGS names another file), one for both
+// editions, which the installer app writes: "name = value" lines, "#" a comment. Read once, when the mod starts.
+//   extended_tones = on    a feedpak's arrangement changes to more tones than four: Tone_E to Tone_Z, which
+//                          rearmed-mods' Seven-String Guitar plays (else, as without the setting, those changes are
+//                          left out)
+static int setting_on(const char *v) {
+  return !strcasecmp(v, "on") || !strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "yes");
+}
+
+static void settings_read(void) {
+  const char *e = getenv("RS_SONGBRIDGE_SETTINGS"), *home = getenv("HOME");
+  char path[PATH_MAX], line[512];
+  if (e && *e) snprintf(path, sizeof path, "%s", e);
+  else if (!home || snprintf(path, sizeof path, "%s/Library/Application Support/RS Re-ARMed/songbridge.ini", home) >= (int)sizeof path)
+    return;
+  FILE *f = fopen(path, "r");
+  if (!f) return;
+  while (fgets(line, sizeof line, f)) {
+    char *k = line, *eq = strchr(line, '='), *v;
+    while (*k == ' ' || *k == '\t') k++;
+    if (!eq || *k == '#' || *k == ';') continue;
+    *eq = 0, v = eq + 1;
+    k[strcspn(k, " \t")] = 0;
+    while (*v == ' ' || *v == '\t') v++;
+    v[strcspn(v, " \t\r\n#;")] = 0;
+    if (!strcasecmp(k, "extended_tones")) sb_feedsong_tones = setting_on(v) ? SB_SNG_MAX_TONES : 4;
+  }
+  fclose(f);
+  if (sb_feedsong_tones > 4) fprintf(stderr, "[songbridge] feedpaks' tones past Tone_D: Tone_E to Tone_Z\n");
+}
 
 static const char *cache_dir(void) {
   static char dir[PATH_MAX];
@@ -546,6 +579,7 @@ int sb_init(const char *target) {
     return -1;
   }
   static const rc_file_provider p = {.open = p_open, .read = p_read, .close = p_close, .stat = p_stat, .list = p_list, .hide = p_hide};
+  settings_read();
   if (rc_file_provide(&p)) return -1;
   own = t;
   fprintf(stderr, "[songbridge] %s: %s archives in dlc are read as %s\n", target, sfx[!own], sfx[own]);

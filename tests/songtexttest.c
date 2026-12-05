@@ -777,6 +777,54 @@ static void test_derived(void) {
   s.audio_id = 123, s.preview_id = 4000000000u;
   CHECK(sb_song_entry_path(&s, SB_MAC, SB_E_WEM, 0, path, sizeof path) > 0 && !strcmp(path, "audio/mac/123.wem"), "the Mac's audio: %s", path);
   CHECK(sb_song_entry_path(&s, SB_PC, SB_E_WEM_PREVIEW, 0, path, sizeof path) > 0 && !strcmp(path, "audio/windows/4000000000.wem"), "the PC's audio: %s", path);
+  // RS Extended Range's native arrangements: the marker and a Tuning as wide as the instrument, in the manifest and the
+  // header; a 7-string bass or a 5-string guitar is no such thing and stays the game's own six
+  static const struct { int type, strings, native; } ext[] = {{SB_ARR_LEAD, 7, 1}, {SB_ARR_RHYTHM, 8, 1}, {SB_ARR_BASS, 5, 1},
+                                                             {SB_ARR_BASS, 6, 1}, {SB_ARR_BASS, 7, 0}, {SB_ARR_LEAD, 5, 0}};
+  for (size_t e = 0; e < sizeof ext / sizeof *ext; e++) {
+    sb_arr_info x = {.type = ext[e].type, .native_strings = ext[e].strings, .tuning = {-1, 0, 0, 0, 0, 0, 0, 2}};
+    if (ext[e].strings < 8) x.tuning[ext[e].strings - 1] = 2;  // the highest string up a tone
+    sb_song_info sx = {.key = "Ext", .title = "T", .artist = "A", .length = 9, .arr = &x, .narr = 1};
+    yyjson_doc *dx = parsed(&sx, SB_E_MANIFEST, 0), *hx = parsed(&sx, SB_E_HSAN, 0);
+    for (int k = 0; k < 2; k++) {
+      yyjson_val *ax = attrs(k ? hx : dx), *er = yyjson_obj_get(ax, "ExtendedRange"), *tu = yyjson_obj_get(ax, "Tuning");
+      int width = ext[e].native ? ext[e].strings : 6;
+      CHECK(!er == !ext[e].native && (!er || (yyjson_obj_size(er) == 1 && NUM(er, "Version") == 1)),
+            "%d strings (%d): the native marker %s", ext[e].strings, ext[e].type, ext[e].native ? "there" : "not there");
+      CHECK(yyjson_obj_size(tu) == (size_t)width && NUM(tu, "string0") == -1, "%d strings: a Tuning of %d", ext[e].strings, width);
+      if (ext[e].native) {
+        char sk[] = "string0";
+        sk[6] = (char)('0' + width - 1);
+        CHECK(NUM(tu, sk) == 2, "%d strings: the highest string's step", ext[e].strings);
+      }
+      if (!k) CHECK(NUM(yyjson_obj_get(ax, "ArrangementProperties"), "standardTuning") == 0, "not standard over %d strings", width);
+    }
+    yyjson_doc_free(dx), yyjson_doc_free(hx);
+  }
+  // past the four tones: Tone_E onwards, in order, after Tone_D; none when there are none
+  static const char *const more[] = {"five", 0, "seven"};
+  sb_arr_info tx = {.type = SB_ARR_LEAD, .tone_a = "a", .tone_d = "d", .tone_more = more, .ntone_more = 3};
+  sb_song_info st = {.key = "Tn", .title = "T", .artist = "A", .length = 9, .arr = &tx, .narr = 1};
+  d = parsed(&st, SB_E_MANIFEST, 0), at = attrs(d);
+  CHECK(!strcmp(STR(at, "Tone_E"), "five") && !yyjson_obj_get(at, "Tone_F") && !strcmp(STR(at, "Tone_G"), "seven") && !yyjson_obj_get(at, "Tone_H"),
+        "Tone_E and Tone_G, no Tone_F");
+  {
+    size_t idx, max;
+    yyjson_val *k, *val;
+    int order = 0;
+    yyjson_obj_foreach(at, idx, max, k, val) {
+      const char *ks = yyjson_get_str(k);
+      if (!strcmp(ks, "Tone_D")) order = 1;
+      else if (!strcmp(ks, "Tone_E")) order = order == 1 ? 2 : -1;
+      else if (!strcmp(ks, "Tone_Multiplayer")) order = order == 2 ? 3 : -1;
+    }
+    CHECK(order == 3, "Tone_D, Tone_E.., Tone_Multiplayer in that order");
+  }
+  yyjson_doc_free(d);
+  tx.ntone_more = 0;
+  d = parsed(&st, SB_E_MANIFEST, 0), at = attrs(d);
+  CHECK(!yyjson_obj_get(at, "Tone_E"), "no Tone_E with no more tones");
+  yyjson_doc_free(d);
 #undef NUM
 #undef STR
 }

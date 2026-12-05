@@ -35,6 +35,7 @@ static void show(const sb_pak *p) {
            a->cents);
     for (int s = 0; s < a->strings; s++) printf(" %d", a->tuning[s]);
     printf("\n");
+    if (a->tones) printf("tones %s %s\n", a->id, a->tones);
     file(p, "chart", a->file);
   }
   for (uint32_t i = 0; i < m->nstems; i++) {

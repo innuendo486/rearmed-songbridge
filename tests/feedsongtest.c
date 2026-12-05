@@ -3,7 +3,8 @@
 // opens the package (CACHE: the folder its sizes are kept in, "-" for none), reads the whole archive in several ways,
 // each compared with the others, opens it again (now from what was kept) and compares that too, and writes the
 // archive to OUT. Prints the song's key, the archive's size and what there is to say of the package; or
-// "none: REASON" and exit 3. CODEBOOKS is the game's codebook library as tests/wemtest.c reads it.
+// "none: REASON" and exit 3. CODEBOOKS is the game's codebook library as tests/wemtest.c reads it. With SB_TONES in the
+// environment, the tones written at most (songbridge.ini's extended_tones: 26).
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -73,13 +74,14 @@ int main(int argc, char **argv) {
   const char *cache = strcmp(argv[3], "-") ? argv[3] : 0;
   char err[400];
   load_books(argv[4]);
+  if (getenv("SB_TONES")) sb_feedsong_tones = atoi(getenv("SB_TONES"));
   song = sb_feedsong_open(argv[1], platform, cache, books, err, sizeof err);
   if (!song) return printf("none: %s\n", err), 3;
   size = sb_feedsong_size(song);
   uint8_t *b = malloc((size_t)size + 1);
   CHECK((ref = malloc((size_t)size + 1)) && b);
   // what the game reads at its start, before anything else is asked for: the first 64 KiB
-  CHECK(sb_feedsong_read(song, ref, 65536, 0) == (size < 65536 ? size : 65536) && !memcmp(ref, "PSAR", 4));
+  CHECK(sb_feedsong_read(song, ref, 65536, 0) == (size < 65536 ? size : 65536) && (!memcmp(ref, "PSAR", 4) || !memcmp(ref, "PSXR", 4)));
   CHECK(sb_feedsong_read(song, ref, (size_t)size + 1, 0) == size);
   sb_feedsong_drop(song);  // as after the game's last close: everything is made again
   pthread_t th[6];

@@ -29,6 +29,25 @@ final class InstallerTests: XCTestCase {
 
     private func installed(_ path: String) -> URL { home.appendingPathComponent(path).appendingPathComponent("mods/songbridge.dylib") }
 
+    func testExtendedTonesSetting() throws {
+        try edition("")
+        let i = Installer(bundled: try library("1.2.3"), home: home, gameIsRunning: { false })
+        i.refresh()
+        XCTAssertFalse(i.extendedTones)
+        i.setExtendedTones(true)
+        XCTAssertTrue(i.extendedTones)
+        XCTAssertEqual(try String(contentsOf: i.settingsURL, encoding: .utf8),
+                       "# Re-ARMed Song Bridge's settings: the game reads them when it starts\nextended_tones = on\n")
+        // other lines stay as they are; the mod's reading of a value
+        try "# mine\nother = 1\n  Extended_Tones=yes # comment\n".write(to: i.settingsURL, atomically: true, encoding: .utf8)
+        i.refresh()
+        XCTAssertTrue(i.extendedTones)
+        i.setExtendedTones(false)
+        XCTAssertEqual(try String(contentsOf: i.settingsURL, encoding: .utf8), "# mine\nother = 1\nextended_tones = off\n")
+        i.refresh()
+        XCTAssertFalse(i.extendedTones)
+    }
+
     func testNoGame() throws {
         let i = Installer(bundled: try library("1.2.3"), home: home, gameIsRunning: { false })
         i.refresh()

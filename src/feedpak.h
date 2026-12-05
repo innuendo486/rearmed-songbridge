@@ -13,8 +13,12 @@ typedef struct sb_pak_arr {
   char *type;       // the manifest's hint ("guitar", "bass", "drums", ...), 0 when it gives none
   int drums;        // a drum part: never a fretted chart
   int vocals;       // the sung part (type "vocals"): its words are the manifest's lyrics, it has no fretted chart
-  int strings;      // the tuning's length, 4 to 8
+  int strings;      // the tuning's length, 4 to 8 (6 when the manifest gives none)
   int tuning[8];    // semitones from standard, lowest string first
+  int tuned;        // the manifest gives a tuning (else the chart's own counts)
+  // The manifest's own "tones" for it as JSON text (spec 5.2: it takes the place of the chart's "tones" whole), 0
+  // when it gives none. Plain YAML numbers and booleans are JSON's; any other scalar is a string.
+  char *tones;
   int capo;
   double cents;
 } sb_pak_arr;

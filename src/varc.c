@@ -190,6 +190,10 @@ fail:
   return 0;
 }
 
+void sb_varc_native(sb_varc *v) {
+  if (v) memcpy(v->head, "PSXR", 4);
+}
+
 // Entry i's packed last block, or 0 (it cannot be made, or does not pack to the size it was given)
 static const uint8_t *packed_tail(sb_varc *v, uint32_t i) {
   vent *e = &v->e[i];

@@ -67,8 +67,8 @@ typedef struct sb_sng_section {
 
 typedef struct sb_sng_template {
   char name[32], display[32];
-  int8_t frets[SB_STRINGS], fingers[SB_STRINGS];
-  int32_t midi[SB_STRINGS];  // the pitch of each string played, -1: not played
+  int8_t frets[SB_MAX_STRINGS], fingers[SB_MAX_STRINGS];  // by string, lowest first (the chart's order)
+  int32_t midi[SB_MAX_STRINGS];  // the pitch of each string played, -1: not played
   uint8_t arp;
 } sb_sng_template;
 
@@ -84,9 +84,14 @@ typedef struct sb_sng_tone {
   uint32_t id;  // into sb_sng_facts.tones
 } sb_sng_tone;
 
+// The most tones a song file's changes name: Tone_A to Tone_Z (ids 0 to 25). The game itself has Tone_A to Tone_D.
+#define SB_SNG_MAX_TONES 26
+
 typedef struct sb_sng_facts {
   int bass, strings, capo;
-  int tuning[SB_STRINGS];
+  // 1: an extended instrument (a 7/8-string guitar, a 5/6-string bass), written in RS Extended Range's native form
+  int native;
+  int tuning[SB_MAX_STRINGS];  // from the instrument's standard, lowest string first
   double cents;
   int max_difficulty;  // the song file has max_difficulty + 1 levels
   double song_length, first_beat;
@@ -104,16 +109,31 @@ typedef struct sb_sng_facts {
   sb_sng_use *uses;
   sb_sng_tone *changes;
   uint32_t nphrases, niters, nsections, ntemplates, nuses, nchanges;
-  // The tones the changes name, at most four (the song file's ids 0 to 3: the manifest's Tone_A to Tone_D): the one
-  // the arrangement starts with first
-  char tones[4][64];
+  // The tones the changes name, at most sb_sng_opts.tones (the song file's ids from 0: the manifest's Tone_A, Tone_B
+  // and on): the one the arrangement starts with first
+  char tones[SB_SNG_MAX_TONES][64];
   uint32_t ntones;
 } sb_sng_facts;
 
 typedef struct sb_sng_opts {
   double song_length;  // the audio's length in seconds; 0: to the last beat or note
   int bass;            // 1 bass, 0 guitar, -1: by the chart's name and tuning ("bass" in the name, or four strings)
+  // 1: a 7- or 8-string guitar or a 5- or 6-string bass is written in RS Extended Range's native form (an SNXR
+  // chart, which only rearmed-mods' Seven-String Guitar reads). 0: the game's own form, six strings wide: a guitar of
+  // more is refused, a bass of 5 or 6 is written as the game's bass (its strings as the chart has them)
+  int extended;
+  // The most tones the changes may name: 4 (and 0), the game's own Tone_A to Tone_D, a change to a fifth left out;
+  // up to SB_SNG_MAX_TONES, Tone_E to Tone_Z as rearmed-mods' Seven-String Guitar plays them (a game without it leaves
+  // a change to one of those out too)
+  int tones;
 } sb_sng_opts;
+
+// The game's slot of string i (lowest first) of an instrument of `strings` strings: what rearmed-mods' Seven-String
+// Guitar makes of a native chart (a guitar's strings below the low E take slots 6 and 7; a bass's low B slot 4, its
+// E A D G slots 0 to 3, a 6-string's high C slot 5). A stock instrument's string is its own slot.
+int sb_sng_slot(int bass, int strings, int i);
+// 1 when an instrument of `strings` strings is an extended one (written in the native form)
+int sb_sng_extended(int bass, int strings);
 
 // The song file of chart c for `platform` (SB_MAC or SB_PC): malloc'd, its size in *out_n. The size is the same on
 // both platforms and the bytes are the same every time. o may be 0 (song length from the chart, instrument by its

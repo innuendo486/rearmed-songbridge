@@ -62,6 +62,17 @@ SONG = [("beats", ("arr", BEAT)), ("phrases", ("arr", PHRASE)), ("templates", ("
         ("events", ("arr", ACTION)), ("tones", ("arr", TONE)), ("dnas", ("arr", TONE)), ("sections", ("arr", SECTION)),
         ("levels", ("arr", LEVEL)), ("meta", ("one", META))]
 
+
+def song_schema(w):
+    """The payload of a song file whose records are w strings wide: the game's (6), or RS Extended Range's native chart
+    of a 7/8-string guitar or a 4-6-string bass (NATIVE-FORMAT: its templates and chord notes records w wide)"""
+    if w == 6:
+        return SONG
+    t = [("mask", "I"), ("frets", "%db" % w), ("fingers", "%db" % w), ("notes", "%di" % w), ("name", "32s")]
+    cn = [("mask", "%dI" % w), ("bends", ("fix", w, BEND32)), ("slideTo", "%db" % w), ("slideUnpitchTo", "%db" % w),
+          ("vibrato", "%dh" % w)]
+    return [(k, ("arr", t) if k == "templates" else ("arr", cn) if k == "chordNotes" else f) for k, f in SONG]
+
 M_CHORD, M_OPEN, M_FRETMUTE, M_TREMOLO, M_HARMONIC, M_PALMMUTE, M_SLAP, M_PLUCK = 0x2, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x100
 M_HAMMER, M_PULL, M_SLIDE, M_BEND, M_SUSTAIN, M_TAP, M_PINCH, M_VIBRATO = 0x200, 0x400, 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000
 M_MUTE, M_IGNORE, M_LEFTHAND, M_RIGHTHAND, M_HIGHDENSITY, M_UNPITCHED, M_SINGLE = 0x20000, 0x40000, 0x80000, 0x100000, 0x200000, 0x400000, 0x800000
@@ -117,17 +128,25 @@ def wr(schema, v, out):
 
 
 def parse(d):
-    """The payload as a dict; "tail" is what follows the metadata (a 7-string mod's RS7X block), kept as it is"""
-    s, o = rd(SONG, d, 0)
-    if o != len(d) and d[o:o + 4] != b"RS7X":
+    """The payload as a dict; "tail" is what follows the metadata (a 7-string mod's RS7X block, a native chart's zeros),
+    kept as it is. A native chart (SNXR) has its head as "native": (instrument, strings), else None."""
+    native, at = None, 0
+    if d[:4] == b"SNXR":
+        if d[4] != 1 or d[5] > 1 or d[7] or not (6 <= d[6] <= 8 if d[5] == 0 else 4 <= d[6] <= 6):
+            raise ValueError("an SNXR head that is not one: %s" % d[:8].hex())
+        native, at = (d[5], d[6]), 8
+    s, o = rd(song_schema(native[1] if native else 6), d, at)
+    if native and any(d[o:]):
+        raise ValueError("a native chart with bytes after its metadata that are not zero")
+    if not native and o != len(d) and d[o:o + 4] != b"RS7X":
         raise ValueError("%d bytes after the metadata" % (len(d) - o))
-    s["tail"] = d[o:]
+    s["tail"], s["native"] = d[o:], native
     return s
 
 
 def emit(s):
-    out = []
-    wr(SONG, s, out)
+    out = [struct.pack("<4sBBBB", b"SNXR", 1, s["native"][0], s["native"][1], 0)] if s.get("native") else []
+    wr(song_schema(s["native"][1] if s.get("native") else 6), s, out)
     return b"".join(out) + s["tail"]
 
 
@@ -177,7 +196,7 @@ def wire_chord(s, n):
     cn = s["chordNotes"][n["chordNoteId"]] if n["chordNoteId"] != -1 else None
     notes = []
     sustained = cn is not None and any(m & M_SUSTAIN for m in cn["mask"])
-    for st in range(6):
+    for st in range(len(tp["frets"])):
         if tp["frets"][st] < 0:
             continue
         d = {"s": st, "f": tp["frets"][st]}
@@ -290,13 +309,15 @@ class Tool:
         self.run("pack", plat, src, dst)
         return open(dst, "rb").read()
 
-    def build(self, plat, arr, timeline=None, length=0, bass=-1):
-        """(payload, facts lines) or (None, reason). arr and timeline: dicts, or bytes as they are"""
+    def build(self, plat, arr, timeline=None, length=0, bass=-1, extended=0, tones=0):
+        """(payload, facts lines) or (None, reason). arr and timeline: dicts, or bytes as they are. extended: a 7/8-string
+        guitar or 5/6-string bass in the native form; tones: the most tones the changes may name (0: four)"""
         a, t, out = self.path("arr.json"), self.path("timeline.json"), self.path("out.sng")
         open(a, "wb").write(arr if isinstance(arr, bytes) else json.dumps(arr).encode())
         if timeline is not None:
             open(t, "wb").write(timeline if isinstance(timeline, bytes) else json.dumps(timeline).encode())
-        r = self.run("build", plat, a, t if timeline is not None else "-", out, repr(float(length)), str(bass), allow=(0, 3))
+        r = self.run("build", plat, a, t if timeline is not None else "-", out, repr(float(length)), str(bass), str(extended),
+                     str(tones), allow=(0, 3))
         if r.returncode == 3:
             ok(r.stdout.startswith("none: ") and len(r.stdout) > 8, "a refusal says why")
             return None, r.stdout[6:].strip()
@@ -353,7 +374,9 @@ def cn_plain(rec):
 def cn_same(a, b):
     if cn_plain(a) or cn_plain(b):
         return cn_plain(a) and cn_plain(b)
-    for st in range(6):
+    if len(a["mask"]) != len(b["mask"]):
+        return False
+    for st in range(len(a["mask"])):
         ma, mb = a["mask"][st] & ~M_FRETMUTE, b["mask"][st] & ~M_FRETMUTE
         if ma != mb or a["slideTo"][st] != b["slideTo"][st] or a["slideUnpitchTo"][st] != b["slideUnpitchTo"][st]:
             return False
@@ -819,6 +842,163 @@ def made_up_test(tool):
     print("made-up charts: repairs, limits and refusals as documented (a million notes: %s)" % info)
 
 
+# --- RS Extended Range's native form ----------------------------------------------------------------------------------
+OPEN = {(0, 6): [40, 45, 50, 55, 59, 64], (0, 7): [35, 40, 45, 50, 55, 59, 64], (0, 8): [30, 35, 40, 45, 50, 55, 59, 64],
+        (1, 4): [28, 33, 38, 43, 47, 52], (1, 5): [23, 28, 33, 38, 43], (1, 6): [23, 28, 33, 38, 43, 48]}
+
+
+def slot(bass, n, i):
+    """The Seven-String unit's slot of native string i (rearmed-mods' seven_native_core.c, written out again)"""
+    if bass:
+        return i if n == 4 else 4 if i == 0 else i - 1 if i <= 4 else 5
+    extra = n - 6
+    return 6 + (extra - 1 - i) if i < extra else i - extra
+
+
+def translated(native, body, what):
+    """rearmed-mods' translation of a native chart: the unit's form, parsed (its RS7X block as the tail); None without
+    the checker"""
+    if not native:
+        return None
+    src, dst = native.path("snxr.bin"), native.path("unit.bin")
+    open(src, "wb").write(body)
+    r = native.run("sng", src, dst)
+    ok(r.stdout.strip() == "ok", "%s: rearmed-mods' reader turns the native chart into its own form: %s" % (what, r.stdout.strip()))
+    return parse(open(dst, "rb").read())  # the RS7X block after the metadata is the tail
+
+
+def unit_checks(s, u, what):
+    """the unit's form of native chart s: every note on its string's slot, the templates' stock strings in place"""
+    bass, n = s["native"][0], s["native"][1]
+    ok(u["native"] is None and u["tail"][:4] == b"RS7X", "%s: the unit's form has the RS7X block" % what)
+    for la, lb in zip(s["levels"], u["levels"]):
+        ok([x["string"] if x["string"] < 0 else slot(bass, n, x["string"]) for x in la["notes"]] == [y["string"] for y in lb["notes"]],
+           "%s: each note on its string's slot" % what)
+    for x, y in zip(s["templates"], u["templates"]):
+        want = [-1] * 6
+        for i in range(n):
+            if slot(bass, n, i) < 6:
+                want[slot(bass, n, i)] = x["frets"][i]
+        ok(y["frets"] == want, "%s: a template's frets in the slots" % what)
+    tun = [t["v"] for t in u["meta"]["tuning"]]
+    want = [0] * (6 if bass else n)
+    for i, t in enumerate(s["meta"]["tuning"]):
+        want[slot(bass, n, i)] = t["v"]
+    ok(tun == want, "%s: the tuning in the slots: %s" % (what, tun))
+
+
+def native_made_up_test(tool, native):
+    def build(arr, bass, extended=1):
+        p, info = tool.build("pc", arr, None, 0, bass, extended)
+        ok(p is not None, "a chart that must build: %s" % info)
+        s = parse(p)
+        ok(emit(s) == p, "a native chart reads back whole")
+        return s, facts(info), p
+
+    # a 7- and 8-string guitar, a 5- and 6-string bass: each with a note on every string and a chord over the lowest two
+    for bass, n in ((0, 7), (0, 8), (1, 5), (1, 6)):
+        what = "a %d-string %s" % (n, "bass" if bass else "guitar")
+        tuning = [-2] + [0] * (n - 1)
+        notes = [{"t": 1.0 + i, "s": i, "f": 3 + i, "sus": 0.5 if i == 0 else 0} for i in range(n)]
+        chord = {"t": 20.0, "id": 0, "notes": [{"s": 0, "f": 2, "sl": 4, "sus": 1.0}, {"s": 1, "f": 4}]}
+        frets = [2, 4] + [-1] * (n - 2)
+        arr = vary(name="Bass" if bass else "Lead", tuning=tuning, notes=notes, chords=[chord],
+                   templates=[{"name": "X5", "frets": frets, "fingers": [1, 3] + [-1] * (n - 2)}],
+                   handshapes=[{"chord_id": 0, "start_time": 20.0, "end_time": 21.0}], anchors=[{"time": 1, "fret": 1, "width": 4}])
+        s, f, p = build(arr, bass)
+        ok(s["native"] == (bass, n) and f["bass"][0].split()[-1] == "1", "%s: an SNXR chart (instrument %d, %d strings)" % (what, bass, n))
+        ok([t["v"] for t in s["meta"]["tuning"]] == tuning, "%s: its tuning, lowest string first" % what)
+        notes_out = sorted((x["time"], x["string"], x["fret"]) for x in s["levels"][0]["notes"] if x["chordId"] == -1)
+        ok(notes_out == [(1.0 + i, i, 3 + i) for i in range(n)], "%s: each note on its string" % what)
+        t = s["templates"][0]
+        o = OPEN[(bass, n)]
+        ok(t["frets"] == frets and t["notes"] == [o[0] - 2 + 2, o[1] + 4] + [-1] * (n - 2), "%s: the template's pitches %s" % (what, t["notes"]))
+        cn = s["chordNotes"]
+        ok(len(cn) == 1 and len(cn[0]["mask"]) == n and cn[0]["slideTo"][0] == 4 and cn[0]["slideTo"][1:] == [-1] * (n - 1),
+           "%s: chord notes as wide as the instrument" % what)
+        ok(any(m & 1 for x in s["sections"] for m in x["stringMask"]) and any(m >> (n - 1) & 1 for x in s["sections"] for m in x["stringMask"]),
+           "%s: the sections' string masks by native string" % what)
+        ok(len(s["tail"]) >= 256, "%s: zeros after the metadata" % what)
+        u = translated(native, p, what)
+        if u:
+            unit_checks(s, u, what)
+    # the stock ones stay stock with the native form allowed
+    s, f, _ = build(vary(name="Bass", tuning=[0] * 4, notes=[{"t": 1, "s": 3, "f": 1}], chords=[], handshapes=[]), 1)
+    ok(s["native"] is None and len(s["meta"]["tuning"]) == 6, "a 4-string bass is the game's own")
+    s, f, _ = build(BASE, 0)
+    ok(s["native"] is None, "a 6-string guitar is the game's own")
+    # not allowed: a 7-string guitar refused, a 5-string bass the game's own as before
+    p, info = tool.build("pc", vary(tuning=[0] * 7), None, 0, 0, 0)
+    ok(p is None and "7 strings" in info, "a 7-string guitar without the native form is refused")
+    s, f, _ = build(vary(name="Bass", tuning=[0] * 5, notes=[{"t": 1, "s": 4, "f": 1}], chords=[], handshapes=[]), 1, extended=0)
+    ok(s["native"] is None, "a 5-string bass without the native form is the game's own")
+    print("native form: 7- and 8-string guitars, 5- and 6-string basses%s" % (", read by rearmed-mods' own reader" if native else ""))
+
+
+def tones_made_up_test(tool):
+    changes = [{"t": 2.0 + i, "name": n} for i, n in enumerate(["b", "c", "d", "e", "f", "b", "a"])]
+    arr = vary(tones={"base": "a", "changes": changes})
+    p, info = tool.build("pc", arr, None, 0, -1, 0, 0)
+    s, f = parse(p), facts(info)
+    ok([x["id"] for x in s["tones"]] == [1, 2, 3, 1, 0] and len(f["tone"]) == 4, "four tones: a change to a fifth is left out")
+    p, info = tool.build("pc", arr, None, 0, -1, 0, 26)
+    s, f = parse(p), facts(info)
+    ok([x["id"] for x in s["tones"]] == [1, 2, 3, 4, 5, 1, 0] and f["tone"] == ["0 a", "1 b", "2 c", "3 d", "4 e", "5 f"],
+       "Tone_E and Tone_F: ids 4 and 5")
+    many = [{"t": 2.0 + i, "name": "t%d" % i} for i in range(30)]
+    p, info = tool.build("pc", vary(tones={"base": "base", "changes": many}), None, 0, -1, 0, 26)
+    s, f = parse(p), facts(info)
+    ok(len(f["tone"]) == 26 and len(s["tones"]) == 25 and max(x["id"] for x in s["tones"]) == 25, "26 tones at most, Tone_Z the last")
+    print("tones: four, or Tone_A to Tone_Z")
+
+
+def native_package_test(tool, tools_dir, path, native):
+    """A real native package (DotCharter's): each SNXR chart made into a wire chart and built again in the native form,
+    compared as the samples' charts are; both read by rearmed-mods' own reader"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    import run_varc_test
+    px = run_varc_test.reader(tools_dir, os.path.join(here, "..", "src", "keys.h"))
+    d = bytearray(open(path, "rb").read())
+    d[:4] = b"PSAR"  # the test's archive reader knows that magic only
+    copy = tool.path("native.psarc")
+    open(copy, "wb").write(d)
+    plat = "mac" if path.endswith("_m.psarc") else "pc"
+    total, n = Tally(), 0
+    for entry, data, _ in run_varc_test.read_all(px, copy):
+        if not entry.endswith(".sng"):
+            continue
+        payload = tool.unpack(plat, data)
+        ok(payload is not None, "%s: %s opens" % (path, entry))
+        if payload[:4] != b"SNXR":
+            continue
+        s = parse(payload)
+        ok(emit(s) == payload, "%s: read and written again, the same bytes" % entry)
+        arr, timeline = to_wire(s, entry)
+        built, info = tool.build(plat, arr, timeline, s["meta"]["songLength"], s["native"][0], 1)
+        ok(built is not None, "%s: built from its JSON: %s" % (entry, info))
+        b = parse(built)
+        ok(b["native"] == s["native"], "%s: the same native head %s" % (entry, s["native"]))
+        t = compare(s, b)
+        # DotCharter puts some single notes of one time high string first, this writer low string first: the
+        # neighbours of those notes are other notes then, by that order alone
+        swapped = any(x["time"] == y["time"] and x["chordId"] == y["chordId"] == -1 and x["string"] > y["string"]
+                      for lv in s["levels"] for x, y in zip(lv["notes"], lv["notes"][1:]))
+        loose = APPROX | ({"note.next", "note.prev"} if swapped else set())
+        bad = show(t, "    ") if verbose else [k for k, (x, m) in t.t.items() if x != m and k not in loose]
+        ok(not bad, "%s: fields that must match differ: %s" % (entry, bad))
+        for what, body in (("the package's", payload), ("the one built", built)):
+            u = translated(native, body, "%s %s" % (os.path.basename(entry), what))
+            if u:
+                unit_checks(parse(body), u, entry)
+        total.merge(t)
+        n += 1
+        print("%s %s: %s, %d levels, %d notes at the top" % (os.path.basename(path), os.path.basename(entry), s["native"], len(s["levels"]),
+                                                             int(s["meta"]["maxNotes"])))
+    ok(n > 0, "%s: native charts in it" % path)
+    show(total)
+
+
 def main():
     global verbose
     ap = argparse.ArgumentParser()
@@ -827,12 +1007,20 @@ def main():
     ap.add_argument("--samples")
     ap.add_argument("--feedpak", action="append", default=[])
     ap.add_argument("--fuzz", type=int, default=1500)
+    ap.add_argument("--native", action="append", default=[], help="a native package (*_rsxr_p.psarc) to build again")
+    ap.add_argument("--nativecheck", help="tests/nativecheck.c built with rearmed-mods' reader")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
     verbose = a.verbose
     with tempfile.TemporaryDirectory() as tmp:
         tool = Tool(a.sngtest, tmp)
+        native = Tool(a.nativecheck, tmp) if a.nativecheck else None
         made_up_test(tool)
+        native_made_up_test(tool, native)
+        tones_made_up_test(tool)
+        for p in a.native:
+            ok(a.tools, "--native needs --tools")
+            native_package_test(tool, a.tools, p, native)
         if a.samples:
             ok(a.tools, "--samples needs --tools")
             ok(samples_test(tool, a.tools, a.samples) > 0, "song files in the samples")

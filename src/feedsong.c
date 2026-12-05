@@ -1,7 +1,9 @@
 // See feedsong.h. What each entry is made from:
 //   the texts (manifests, song list manifest, entity block, graph, showlights, flat models, AppID): songtext.c, from
 //     the package's manifest and what the song files' making counted (sng.h's facts)
-//   a song file for each arrangement that has a fretted chart of up to six strings: chart.c and sng.c
+//   a song file for each arrangement that has a fretted chart: chart.c and sng.c. A 7- or 8-string guitar or a 5- or
+//     6-string bass gets RS Extended Range's native form (an SNXR chart, its manifests marked "ExtendedRange"), and
+//     the archive with one is a native package (magic PSXR), which only rearmed-mods' Seven-String Guitar reads
 //   the audio: the package's full mix, repacked (wem.c); when that cannot be, the first other stem that can
 //   the preview: the package's own, repacked; without one, thirty seconds cut from the audio (wemcut.c)
 //   the two sound banks: bank.c, with the first bytes of each audio file
@@ -34,9 +36,11 @@
 #include "vocals.h"
 #include "wemcut.h"
 
-#define VERSION 2u  // of what makes the entries: a change that can change a size raises it
+#define VERSION 3u  // of what makes the entries: a change that can change a size raises it
 #define BLOCK 0x10000u
-#define MAX_TONES 4
+#define MAX_TONES SB_SNG_MAX_TONES
+#define TAG_NATIVE 0x80u  // in an entry's kind byte: a song file in RS Extended Range's native form (SNXR)
+#define TAG_KIND 0x7fu
 #define LYRICS 0xffffffu  // an arrangement's place in the manifest when it is the lyrics, which have none
 
 typedef struct {
@@ -62,6 +66,7 @@ typedef struct {
   char *tone[MAX_TONES];  // tone objects as JSON text
   char tone_key[MAX_TONES][64];
   const char *tones[MAX_TONES];
+  const char *more[MAX_TONES];  // the keys of Tone_E and on
   uint32_t ntones;
 } arr;
 
@@ -88,6 +93,7 @@ struct sb_feedsong {
 };
 
 int sb_feedsong_log;
+int sb_feedsong_tones = 4;
 
 static int fail(char *err, size_t errlen, const char *fmt, ...) {
   if (errlen) {
@@ -136,11 +142,13 @@ static char *tone_find(yyjson_val **cand, size_t ncand, const char *name, char k
 }
 
 // The tones of an arrangement: the game's tone objects the package has for the names the song file's tones have
-static void tones_of(sb_feedsong *s, arr *a, const char *chart_json, size_t chart_n, yyjson_doc *rigs) {
-  yyjson_doc *doc = yyjson_read(chart_json, chart_n, YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS);
+// The tones are the chart's "tones", or the manifest entry's (own: JSON text) in their place
+static void tones_of(sb_feedsong *s, arr *a, const char *chart_json, size_t chart_n, const char *own, yyjson_doc *rigs) {
+  const int flags = YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+  yyjson_doc *doc = own ? yyjson_read(own, strlen(own), flags) : yyjson_read(chart_json, chart_n, flags);
   yyjson_val *cand[64];
   size_t ncand = 0, idx, max;
-  yyjson_val *v, *tones = doc ? yyjson_obj_get(yyjson_doc_get_root(doc), "tones") : 0;
+  yyjson_val *v, *tones = !doc ? 0 : own ? yyjson_doc_get_root(doc) : yyjson_obj_get(yyjson_doc_get_root(doc), "tones");
   yyjson_val *defs = yyjson_obj_get(tones, "definitions");
   const char *base_rig = yyjson_get_str(yyjson_obj_get(tones, "base_rig"));
   // a rig the arrangement starts with comes first: it is the one taken when no name matches
@@ -181,6 +189,38 @@ static void arr_free(arr *a) {
   memset(a, 0, sizeof *a);
 }
 
+// Whether arrangement pa (its chart c, read with every string it may have) is a bass, and c's strings and tuning as the
+// instrument has them. The string count is feedBack's (its lib/song.py, arrangement_string_count): the most of the
+// strings the notes use, four for a bass or six, and the tuning's length unless that is six (archive-made packs give
+// every arrangement six, a bass too). A bass is one the manifest calls so ("type"), else one named so or tuned with
+// four strings. The steps count from the instrument's own standard (feedBack's _TUNING_BASE_MIDI); a six-string bass,
+// whose standard feedBack takes from the guitar, is read whichever way puts it nearer its own B E A D G C (with a
+// cent offset of an octave down taken as part of that).
+static int instrument(const sb_pak_arr *pa, sb_chart *c) {
+  const int tlen = pa->tuned ? pa->strings : c->file_strings;
+  const char *nm = pa->name ? pa->name : pa->id;
+  int bass = pa->type ? !strcasecmp(pa->type, "bass") : strcasestr(nm, "bass") || strcasestr(c->name, "bass") || tlen == 4;
+  int count = sb_chart_top_string(c) + 1;
+  if (count < (bass ? 4 : 6)) count = bass ? 4 : 6;
+  if (tlen != 6 && tlen > count) count = tlen;
+  if (count > SB_MAX_STRINGS) count = SB_MAX_STRINGS;
+  int t[SB_MAX_STRINGS] = {0};
+  for (int k = 0; k < count && k < tlen; k++) t[k] = pa->tuned ? pa->tuning[k] : c->tuning[k];
+  if (bass && count == 6) {
+    static const int up[6] = {17, 17, 17, 17, 16, 16};  // the guitar's strings above the bass's
+    const int fold = c->cents <= -1150 ? 12 : 0;
+    int as_is = 0, from_guitar = 0;
+    for (int k = 0; k < 6; k++) as_is += abs(t[k]), from_guitar += abs(t[k] + up[k] - fold);
+    if (from_guitar < as_is) {
+      for (int k = 0; k < 6; k++) t[k] += up[k] - fold;
+      c->cents += fold * 100;
+    }
+  }
+  for (int k = 0; k < SB_MAX_STRINGS; k++) c->tuning[k] = t[k] < -24 ? -24 : t[k] > 24 ? 24 : t[k];
+  c->strings = count;
+  return bass;
+}
+
 // What the manifest says of arrangement a, from the song file's facts
 static int info_fill(sb_feedsong *s, arr *a, sb_arr_info *o) {
   const sb_pak_arr *m = &sb_pak_manifest(s->pak)->arr[a->mi];
@@ -193,6 +233,7 @@ static int info_fill(sb_feedsong *s, arr *a, sb_arr_info *o) {
   o->bonus = strcasestr(nm, "bonus") != 0;
   o->alternate = strcasestr(nm, "alt") != 0;
   memcpy(o->tuning, f->tuning, sizeof o->tuning);
+  o->native_strings = f->native ? f->strings : 0;
   o->capo = f->capo, o->cents = f->cents, o->start_time = f->first_beat;
   o->notes_easy = f->notes_easy, o->notes_medium = f->notes_medium, o->notes_hard = f->notes_hard;
   o->max_difficulty = f->max_difficulty;
@@ -215,7 +256,11 @@ static int info_fill(sb_feedsong *s, arr *a, sb_arr_info *o) {
   for (uint32_t i = 0; i < f->ntemplates; i++) {
     const sb_sng_template *c = &f->templates[i];
     a->chord[i] = (sb_chord_template){.id = (int)i, .name = c->display[0] ? c->display : c->name};
-    memcpy(a->chord[i].fingers, c->fingers, 6), memcpy(a->chord[i].frets, c->frets, 6);
+    memset(a->chord[i].fingers, -1, 6), memset(a->chord[i].frets, -1, 6);
+    for (int k = 0; k < f->strings && k < SB_MAX_STRINGS; k++) {  // by the game's slots: an extended one's six of them
+      int slot = f->native ? sb_sng_slot(f->bass, f->strings, k) : k;
+      if (slot < 6) a->chord[i].fingers[slot] = c->fingers[k], a->chord[i].frets[slot] = c->frets[k];
+    }
   }
   // the chords used, by difficulty and section: the facts have one line for each use, in that order
   uint32_t nl = 0;
@@ -236,6 +281,8 @@ static int info_fill(sb_feedsong *s, arr *a, sb_arr_info *o) {
       o->tone_b = a->ntones > 1 ? a->tone_key[1] : 0;
       o->tone_c = a->ntones > 2 ? a->tone_key[2] : 0;
       o->tone_d = a->ntones > 3 ? a->tone_key[3] : 0;
+      for (uint32_t k = 4; k < a->ntones; k++) a->more[k - 4] = a->tone_key[k];
+      o->tone_more = a->more, o->ntone_more = a->ntones > 4 ? a->ntones - 4 : 0;
     }
   }
   return 1;
@@ -266,17 +313,16 @@ static int chart_all(sb_feedsong *s, char *err, size_t errlen) {
       note(s, "%s: %s is not in the package", pa->id, pa->file);
       continue;
     }
-    sb_chart *c = sb_chart_parse(json, n, timeline, tn, why, sizeof why);
+    // every string a chart can have is read; how many the instrument has is worked out below
+    sb_chart *c = sb_chart_parse_strings(json, n, timeline, tn, SB_MAX_STRINGS, why, sizeof why);
     arr *a = &s->a[s->narr];
     if (c) {
       // the manifest's tuning, capo and offset are the ones that count; the chart's own stand in for them
-      sb_sng_opts o = {.song_length = m->duration, .bass = pa->type ? !strcasecmp(pa->type, "bass") : -1};
-      if (pa->strings <= SB_STRINGS) {
-        for (int k = 0; k < SB_STRINGS; k++) c->tuning[k] = k < pa->strings ? pa->tuning[k] : 0;
-        if (pa->strings > c->strings) c->strings = pa->strings;
-      }
       if (pa->capo) c->capo = pa->capo;
       if (pa->cents != 0) c->cents = pa->cents;
+      if (pa->tones) sb_chart_set_tones(c, pa->tones, strlen(pa->tones));  // the manifest's own, whole (spec 5.2)
+      int bass = instrument(pa, c);
+      sb_sng_opts o = {.song_length = m->duration, .bass = bass, .extended = 1, .tones = sb_feedsong_tones};
       a->sng = sb_sng_build(c, s->platform, &o, &a->facts, &a->sng_n, why, sizeof why);
       if (a->sng && c->repairs.total) note(s, "%s: %s", pa->id, c->repairs.text);
     }
@@ -284,7 +330,7 @@ static int chart_all(sb_feedsong *s, char *err, size_t errlen) {
       note(s, "%s left out: %s", pa->id, why);
     } else {
       a->mi = i;
-      tones_of(s, a, json, n, rigs);
+      tones_of(s, a, json, n, pa->tones, rigs);
       if (info_fill(s, a, &s->ai[s->narr])) s->narr++;
       else arr_free(a);
     }
@@ -407,7 +453,7 @@ static int entry_read(void *ctx, uint32_t i, void *buf, uint64_t n, int64_t off)
   if (!e->data) {
     size_t got = 0;
     char why[200] = "";
-    uint8_t *d = make(s, e->tag & 0xff, e->tag >> 8, &got, why, sizeof why);
+    uint8_t *d = make(s, e->tag & TAG_KIND, e->tag >> 8, &got, why, sizeof why);
     if (d && (int64_t)got != e->len) {  // not what was kept of it: the next start works it out again
       snprintf(why, sizeof why, "%zu bytes, %lld were kept", got, (long long)e->len);
       if (s->cache_dir) sb_cache_forget(s->cache_dir, &s->ck);
@@ -489,6 +535,7 @@ static int first_build(sb_feedsong *s, char *err, size_t errlen) {
     size_t last = len % BLOCK;
     int32_t tail = sb_varc_tail(d + len - last, last);
     e->name = strdup(path), e->len = (int64_t)len, e->tail = tail > 0 ? (uint32_t)tail : 0, e->tag = (uint32_t)list[i].kind | mi << 8;
+    if (list[i].kind == SB_E_SNG && s->a[list[i].arr].facts.native) e->tag |= TAG_NATIVE;
     e->kept = at < (int64_t)BLOCK;
     if (!e->name || tail < 0) {
       free(d), free(e->name);
@@ -521,7 +568,8 @@ sb_feedsong *sb_feedsong_open(const char *path, int platform, const char *cache_
       goto bad;
     }
   }
-  s->ck = (sb_cache_key){s->path, st.st_size, st.st_mtimespec.tv_sec, platform, VERSION};
+  // what was made with Tone_E and on is kept apart from what was made without
+  s->ck = (sb_cache_key){s->path, st.st_size, st.st_mtimespec.tv_sec, platform, VERSION | (sb_feedsong_tones > 4 ? 0x10000u : 0)};
   sb_cache_set set = {0};
   if (s->cache_dir && sb_cache_load(s->cache_dir, &s->ck, &set)) {
     if ((s->e = calloc(set.n, sizeof *s->e))) {
@@ -530,7 +578,7 @@ sb_feedsong *sb_feedsong_open(const char *path, int platform, const char *cache_
         set.e[i].name = 0, set.e[i].data = 0;
         const char *x = strstr(s->e[i].name, "gamexblocks/nsongs/");  // the key: the entity block's name
         size_t kl = x ? strcspn(x + 19, ".") : 0;
-        if ((s->e[i].tag & 0xff) == SB_E_XBLOCK && kl && kl <= SB_KEY_MAX) memcpy(s->lkey, x + 19, kl), s->lkey[kl] = 0;
+        if ((s->e[i].tag & TAG_KIND) == SB_E_XBLOCK && kl && kl <= SB_KEY_MAX) memcpy(s->lkey, x + 19, kl), s->lkey[kl] = 0;
       }
       s->n = set.n;
     }
@@ -563,6 +611,11 @@ sb_feedsong *sb_feedsong_open(const char *path, int platform, const char *cache_
     fail(err, errlen, "the archive cannot be put together");
     goto bad;
   }
+  for (uint32_t i = 0; i < s->n; i++)  // a native chart in it: a native package
+    if (s->e[i].tag & TAG_NATIVE) {
+      sb_varc_native(s->arc);
+      break;
+    }
   return s;
 bad:
   s->arc = 0;

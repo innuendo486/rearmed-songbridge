@@ -46,8 +46,16 @@ if [ "${1:-}" = --test-feed ]; then
     -o "$out/feedsongtest"
   $cc $inc -O1 -g -fsanitize=address,undefined "$here/tests/vocalstest.c" "$here/src/vocals.c" "$here/src/sng.c" \
     "$here/src/chart.c" "$out/yyjson.o" -lz -o "$out/vocalstest"
+  # rearmed-mods' reader of the native format, when that checkout is there (RS_MODS, default ~/src/rearmed-mods)
+  mods=${RS_MODS:-$HOME/src/rearmed-mods}
+  native=
+  if [ -f "$mods/src/seven_native_core.c" ]; then
+    $cc -std=c11 -O1 -g -fsanitize=address,undefined -w -I"$mods/src" "$here/tests/nativecheck.c" \
+      "$mods/src/seven_native_core.c" -o "$out/nativecheck"
+    native="--nativecheck $out/nativecheck"
+  fi
   exec python3 -I "$here/tests/run_feedsong_test.py" "$out/feedsongtest" --tools "$rearmed/tools" \
-    --vocalstest "$out/vocalstest" "$@"
+    --vocalstest "$out/vocalstest" $native "$@"
 fi
 
 if [ "${1:-}" = --test-cache ]; then

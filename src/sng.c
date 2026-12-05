@@ -111,12 +111,17 @@
 #define SNG_HEAD 24u  // magic, flags, IV
 #define SIG_LEN 56u
 #define MAX_PAYLOAD (512u << 20)
-#define CN_SIZE 2376u  // a chord notes record
-#define CN_BENDS 24u
+// A chord notes record of w strings: u32 mask[w], {bend[32], u32 count}[w], i8 slide to[w], i8 unpitched slide to[w],
+// i16 vibrato[w]: 2376 bytes for the game's six
+#define CN_STRING 396u
+#define CN_SIZE(w) (CN_STRING * (uint32_t)(w))
+#define CN_BENDS(w) (4u * (uint32_t)(w))
 #define CN_BEND_SIZE 388u  // 32 bends of 12 bytes, their count
-#define CN_SLIDE 2352u
-#define CN_UNPITCHED 2358u
-#define CN_VIBRATO 2364u
+#define CN_SLIDE(w) (392u * (uint32_t)(w))
+#define CN_UNPITCHED(w) (393u * (uint32_t)(w))
+#define CN_VIBRATO(w) (394u * (uint32_t)(w))
+#define NATIVE_HEAD 8u       // "SNXR", version 1, instrument (0 guitar, 1 bass), string count, 0
+#define NATIVE_SLACK 256u    // zeros after the metadata past what the native chart's translation needs, as DotCharter's
 #define MAX_CHORD_NOTES 0x10000u
 #define NO_FIRST 3.4028235e38f   // an anchor without notes: what the game's own files have
 #define NO_LAST 1.17549435e-38f
@@ -293,6 +298,9 @@ typedef struct {
   char *err;
   size_t errlen;
   int bass;
+  int native, width;                // an extended instrument's native form; the strings of each record (6 or more)
+  int open[SB_MAX_STRINGS];         // each string's pitch in its standard tuning (MIDI)
+  uint32_t cn_size;                 // CN_SIZE(width)
   float length;
   iter *it;
   sect *sec;
@@ -421,29 +429,30 @@ static uint32_t bend_shape(const sb_part *p, const sb_note *n, float t, float pt
   }
 }
 
-// The number of the chord notes record rec (CN_SIZE bytes), added when it is new: -1 out of memory, -2 too many
+// The number of the chord notes record rec (s->cn_size bytes), added when it is new: -1 out of memory, -2 too many
 static int32_t chord_notes(song *s, const uint8_t *rec) {
+  const uint32_t size = s->cn_size;
   if ((s->ncn + 1) * 2 > s->cn_slots) {
     uint32_t slots = s->cn_slots ? s->cn_slots * 2 : 256, *t = calloc(slots, sizeof *t);
     if (!t) return -1;
     for (uint32_t i = 0; i < s->ncn; i++) {
-      uint32_t h = (uint32_t)crc32(0, s->cn + (size_t)i * CN_SIZE, CN_SIZE) & (slots - 1);
+      uint32_t h = (uint32_t)crc32(0, s->cn + (size_t)i * size, size) & (slots - 1);
       while (t[h]) h = (h + 1) & (slots - 1);
       t[h] = i + 1;
     }
     free(s->cn_slot), s->cn_slot = t, s->cn_slots = slots;
   }
-  uint32_t h = (uint32_t)crc32(0, rec, CN_SIZE) & (s->cn_slots - 1);
+  uint32_t h = (uint32_t)crc32(0, rec, size) & (s->cn_slots - 1);
   for (; s->cn_slot[h]; h = (h + 1) & (s->cn_slots - 1))
-    if (!memcmp(s->cn + (size_t)(s->cn_slot[h] - 1) * CN_SIZE, rec, CN_SIZE)) return (int32_t)s->cn_slot[h] - 1;
+    if (!memcmp(s->cn + (size_t)(s->cn_slot[h] - 1) * size, rec, size)) return (int32_t)s->cn_slot[h] - 1;
   if (s->ncn == MAX_CHORD_NOTES) return -2;
   if (s->ncn == s->cn_cap) {
     uint32_t cap = s->cn_cap ? s->cn_cap * 2 : 64;
-    uint8_t *d = realloc(s->cn, (size_t)cap * CN_SIZE);
+    uint8_t *d = realloc(s->cn, (size_t)cap * size);
     if (!d) return -1;
     s->cn = d, s->cn_cap = cap;
   }
-  memcpy(s->cn + (size_t)s->ncn * CN_SIZE, rec, CN_SIZE);
+  memcpy(s->cn + (size_t)s->ncn * size, rec, size);
   s->cn_slot[h] = ++s->ncn;
   return (int32_t)s->ncn - 1;
 }
@@ -635,7 +644,8 @@ static int level_build(song *s, uint32_t level, buf *b) {
   }
   // notes
   w32(b, nev);
-  int32_t linked[SB_STRINGS] = {-1, -1, -1, -1, -1, -1};  // the note each string's last note links on from, -1
+  int32_t linked[SB_MAX_STRINGS];  // the note each string's last note links on from, -1
+  for (int k = 0; k < SB_MAX_STRINGS; k++) linked[k] = -1;
   int32_t prev_chord = -1;
   for (uint32_t i = 0; i < nev; i++) {
     const ev *x = &e[i];
@@ -669,34 +679,35 @@ static int level_build(song *s, uint32_t level, buf *b) {
       const sb_chord *ch = x->c;
       const sb_note *cnote = &x->part->cnotes[ch->note0];
       const sb_template *tp = &c->templates[ch->id];
-      uint8_t rec[CN_SIZE];
+      const int w = s->width;
+      uint8_t rec[CN_STRING * SB_MAX_STRINGS];
       uint32_t any = 0, all = ~0u, does = 0;
       int open = 0, barre = 0, lo = -1, fifth = 1;
       memset(rec, 0, sizeof rec);
-      memset(rec + CN_SLIDE, 0xff, 12);
+      memset(rec + CN_SLIDE(w), 0xff, 2 * (size_t)w);
       for (uint32_t j = 0; j < ch->nnotes; j++) {
         const sb_note *n = &cnote[j];
         uint32_t m = note_mask(n);
         any |= m, all &= m;
-        uint8_t *bd = rec + CN_BENDS + (size_t)n->s * CN_BEND_SIZE;
+        uint8_t *bd = rec + CN_BENDS(w) + (size_t)n->s * CN_BEND_SIZE;
         uint32_t k, nbn = bend_shape(x->part, n, x->t, pt, pv);
         for (k = 0; k < nbn; k++) memcpy(bd + 12 * k, &pt[k], 4), memcpy(bd + 12 * k + 4, &pv[k], 4);
         put32(bd + 384, nbn);
         // what the chord itself says (a fret-hand mute of all its strings) is not a thing its notes do
         m &= ~(uint32_t)M_FRET_MUTE;
         put32(rec + 4 * n->s, m);
-        rec[CN_SLIDE + n->s] = (uint8_t)n->sl, rec[CN_UNPITCHED + n->s] = (uint8_t)n->slu;
-        if (n->flags & SB_N_VIBRATO) rec[CN_VIBRATO + 2 * n->s] = 80;
+        rec[CN_SLIDE(w) + n->s] = (uint8_t)n->sl, rec[CN_UNPITCHED(w) + n->s] = (uint8_t)n->slu;
+        if (n->flags & SB_N_VIBRATO) rec[CN_VIBRATO(w) + 2 * n->s] = 80;
         does |= m & ~(uint32_t)M_OPEN;  // an open string is the template's to say
         linked[n->s] = n->flags & SB_N_LINK ? (int32_t)i : -1;
         open |= n->f == 0;
         // a power chord: every note the root, its fifth or its octave, by the strings' pitches
-        int pitch = (n->s < 4 || s->bass ? 5 * n->s : 5 * n->s - 1) + c->tuning[n->s] + n->f;
+        int pitch = s->open[n->s] + c->tuning[n->s] + n->f;
         if (lo < 0) lo = pitch;
         else if ((pitch - lo) % 12 != 0 && (pitch - lo) % 12 != 7) fifth = 0;
       }
-      for (int p = 0; p < SB_STRINGS; p++)
-        for (int q = p + 1; q < SB_STRINGS; q++)
+      for (int p = 0; p < c->strings; p++)
+        for (int q = p + 1; q < c->strings; q++)
           barre |= tp->fingers[p] > 0 && tp->fingers[p] == tp->fingers[q] && tp->frets[p] > 0 && tp->frets[q] > 0;
       mask = M_CHORD;
       if (does) {
@@ -893,15 +904,15 @@ static int frame_build(song *s, const sb_sng_opts *o) {
   return 1;
 }
 
-// The tones named by the chart's changes as ids 0 to 3, the starting tone first; a change to a fifth tone is left out
-static uint32_t tones_build(const sb_chart *c, char names[4][64], sb_sng_tone *out) {
+// The tones named by the chart's changes as ids 0 to max - 1, the starting tone first; a change to one more is left out
+static uint32_t tones_build(const sb_chart *c, char names[][64], sb_sng_tone *out, int max) {
   uint32_t n = 0, nout = 0;
   if (c->tone_base[0] && c->ntones) memcpy(names[n++], c->tone_base, 64);
   for (uint32_t i = 0; i < c->ntones; i++) {
     uint32_t id = 0;
     while (id < n && strcmp(names[id], c->tones[i].name)) id++;
     if (id == n) {
-      if (n == 4) continue;
+      if (n == (uint32_t)max) continue;
       memcpy(names[n++], c->tones[i].name, 64);
     }
     if (out) out[nout] = (sb_sng_tone){c->tones[i].t, id};
@@ -924,16 +935,40 @@ void sb_sng_facts_free(sb_sng_facts *f) {
 }
 
 static int32_t midi_of(const song *s, const sb_template *t, int string) {
-  static const int8_t open[SB_STRINGS] = {40, 45, 50, 55, 59, 64};
-  if (t->frets[string] < 0) return -1;
+  if (string >= s->c->strings || t->frets[string] < 0) return -1;
   // an open string sounds at the capo; a fretted note's fret is counted from the nut, as the chart has it
-  return open[string] - (s->bass ? 12 : 0) + s->c->tuning[string] + (t->frets[string] ? t->frets[string] : s->c->capo);
+  return s->open[string] + s->c->tuning[string] + (t->frets[string] ? t->frets[string] : s->c->capo);
 }
 
-static int facts_fill(song *s, sb_sng_facts *f, uint32_t nchanges) {
+int sb_sng_extended(int bass, int strings) { return bass ? strings == 5 || strings == 6 : strings == 7 || strings == 8; }
+
+int sb_sng_slot(int bass, int strings, int i) {
+  if (!sb_sng_extended(bass, strings)) return i;
+  if (bass) return i == 0 ? 4 : i <= 4 ? i - 1 : 5;
+  const int extra = strings - 6;
+  return i < extra ? 6 + (extra - 1 - i) : i - extra;
+}
+
+// Each string's pitch in the instrument's standard tuning, lowest first: a guitar E2 A2 D2 G3 B3 E4 with B1 (and F#1)
+// below for 7 (8) strings; a bass an octave below the guitar's lowest four, with B0 below for 5 or 6 strings and C3
+// above for 6 (in the native form; the game's own bass has four). A tuning's steps count from these (as the feedpak
+// format's reader, feedBack, counts them).
+static void opens(int bass, int native, int strings, int open[SB_MAX_STRINGS]) {
+  static const int guitar[8] = {30, 35, 40, 45, 50, 55, 59, 64}, low_bass[6] = {23, 28, 33, 38, 43, 48};
+  memset(open, 0, SB_MAX_STRINGS * sizeof *open);
+  if (bass) {
+    const int ext = native && (strings == 5 || strings == 6);
+    for (int k = 0; k < SB_STRINGS; k++) open[k] = ext ? low_bass[k] : guitar[k + 2] - 12;
+  } else {
+    const int below = strings == 7 ? 1 : strings == 8 ? 2 : 0;
+    for (int k = 0; k < SB_MAX_STRINGS; k++) open[k] = guitar[k + 2 - below < 8 ? k + 2 - below : 7];
+  }
+}
+
+static int facts_fill(song *s, sb_sng_facts *f, uint32_t nchanges, int max_tones) {
   const sb_chart *c = s->c;
   memset(f, 0, sizeof *f);
-  f->bass = s->bass, f->strings = c->strings, f->capo = c->capo, f->cents = c->cents;
+  f->bass = s->bass, f->strings = c->strings, f->capo = c->capo, f->cents = c->cents, f->native = s->native;
   memcpy(f->tuning, c->tuning, sizeof f->tuning);
   f->max_difficulty = (int)s->nlevels - 1;
   f->song_length = s->length, f->first_beat = s->beats[0].t, f->first_note = s->first_note, f->last_note = s->last_note;
@@ -962,32 +997,57 @@ static int facts_fill(song *s, sb_sng_facts *f, uint32_t nchanges) {
     const sb_template *t = &c->templates[i];
     sb_sng_template *x = &f->templates[i];
     memcpy(x->name, t->name, 32), memcpy(x->display, t->display, 32);
-    memcpy(x->frets, t->frets, SB_STRINGS), memcpy(x->fingers, t->fingers, SB_STRINGS);
+    memcpy(x->frets, t->frets, SB_MAX_STRINGS), memcpy(x->fingers, t->fingers, SB_MAX_STRINGS);
     x->arp = t->arp;
-    for (int k = 0; k < SB_STRINGS; k++) x->midi[k] = midi_of(s, t, k);
+    for (int k = 0; k < SB_MAX_STRINGS; k++) x->midi[k] = midi_of(s, t, k);
   }
   qsort(s->uses, s->nuses, sizeof *s->uses, by_use);
   uint32_t keep = 0;
   for (uint32_t i = 0; i < s->nuses; i++)
     if (!keep || by_use(&s->uses[i], &s->uses[keep - 1])) s->uses[keep++] = s->uses[i];
   f->uses = s->uses, f->nuses = keep, s->uses = 0;
-  f->nchanges = tones_build(c, f->tones, f->changes);
-  for (f->ntones = 0; f->ntones < 4 && f->tones[f->ntones][0]; f->ntones++) {}
+  f->nchanges = tones_build(c, f->tones, f->changes, max_tones);
+  for (f->ntones = 0; f->ntones < (uint32_t)max_tones && f->tones[f->ntones][0]; f->ntones++) {}
   return 1;
+}
+
+// The zeros after a native chart's metadata: rearmed-mods' Seven-String Guitar turns the chart into the game's own form
+// with an RS7X block after its metadata (the 7th and 8th strings' chord frets and chord notes) in the same bytes, and
+// refuses one without the room. That form's records are the game's six strings wide: templates 72 bytes, chord notes
+// 2376, a bass's metadata six tunings; the block a 16-byte head, STRS, CHDT and CHNT (a guitar's: per template two
+// bytes, per chord notes record at most 9 + 32 * 12 bytes, for each string past six) and PAD0. What that needs past the
+// native chart, and NATIVE_SLACK more.
+static size_t native_slack(const song *s) {
+  const int64_t n = s->width, extra = s->bass ? 0 : n - SB_STRINGS, t = s->c->ntemplates, cn = s->ncn;
+  int64_t need = t * (72 - (36 + 6 * n)) + cn * (2376 - (int64_t)CN_STRING * n) + (s->bass ? 2 * (SB_STRINGS - n) : 0);
+  need += 16 + 12 + 4 + extra + 12;  // the block's head, STRS, PAD0
+  if (!s->bass) need += 12 + 4 + 2 * extra * t + 12 + 4 + extra * cn * (9 + 32 * 12);  // CHDT, CHNT
+  need -= NATIVE_HEAD;  // the translation leaves the native head out
+  return (size_t)(need > 0 ? need : 0) + NATIVE_SLACK;
 }
 
 uint8_t *sb_sng_payload(const sb_chart *c, const sb_sng_opts *o, sb_sng_facts *facts, size_t *out_n, char *err, size_t errlen) {
   song s = {.c = c, .err = err, .errlen = errlen, .first_note = 3.4e38f};
   buf b = {0}, lv = {0};
-  char tone_names[4][64] = {{0}};
+  char tone_names[SB_SNG_MAX_TONES][64] = {{0}};
+  const int max_tones = o && o->tones > 4 ? o->tones < SB_SNG_MAX_TONES ? o->tones : SB_SNG_MAX_TONES : 4;
   uint8_t *out = 0;
   if (errlen) err[0] = 0;
   if (facts) memset(facts, 0, sizeof *facts);
   s.bass = o && o->bass >= 0 ? o->bass != 0 : c->strings == 4 || strcasestr(c->name, "bass") != 0;
+  s.native = o && o->extended && sb_sng_extended(s.bass, c->strings);
+  if (!s.native && c->strings > SB_STRINGS) {
+    fail(&s, "%d strings: %s", c->strings, s.bass ? "no bass has them" : "only RS Extended Range's native form has them");
+    goto out;
+  }
+  s.width = s.native ? c->strings : SB_STRINGS, s.cn_size = CN_SIZE(s.width);
+  opens(s.bass, s.native, c->strings, s.open);
   if (!frame_build(&s, o)) goto out;
   for (uint32_t l = 0; l < s.nlevels; l++)
     if (!level_build(&s, l, &lv)) goto out;
 
+  // the native chart's head: its records are as wide as the instrument (RS Extended Range's NATIVE-FORMAT)
+  if (s.native) w(&b, "SNXR", 4), w8(&b, 1), w8(&b, s.bass ? 1 : 0), w8(&b, c->strings), w8(&b, 0);
   // beats
   w32(&b, s.nbeats);
   for (uint32_t i = 0; i < s.nbeats; i++) {
@@ -1006,11 +1066,11 @@ uint8_t *sb_sng_payload(const sb_chart *c, const sb_sng_opts *o, sb_sng_facts *f
   for (uint32_t i = 0; i < c->ntemplates; i++) {
     const sb_template *t = &c->templates[i];
     w32(&b, (t->arp ? 1u : 0) | (strstr(t->display, "-nop") ? 2u : 0));
-    w(&b, t->frets, SB_STRINGS), w(&b, t->fingers, SB_STRINGS);
-    for (int k = 0; k < SB_STRINGS; k++) w32(&b, (uint32_t)midi_of(&s, t, k));
+    w(&b, t->frets, (size_t)s.width), w(&b, t->fingers, (size_t)s.width);
+    for (int k = 0; k < s.width; k++) w32(&b, (uint32_t)midi_of(&s, t, k));
     wstr(&b, t->name, 32);
   }
-  w32(&b, s.ncn), w(&b, s.cn, (size_t)s.ncn * CN_SIZE);
+  w32(&b, s.ncn), w(&b, s.cn, (size_t)s.ncn * s.cn_size);
   w32(&b, 0);  // vocals
   w32(&b, s.nit);
   for (uint32_t i = 0; i < s.nit; i++) {
@@ -1019,14 +1079,14 @@ uint8_t *sb_sng_payload(const sb_chart *c, const sb_sng_opts *o, sb_sng_facts *f
     w32(&b, (uint32_t)rint(hard / 4.0)), w32(&b, (uint32_t)rint(hard / 2.0)), w32(&b, (uint32_t)hard);
   }
   w32(&b, 0), w32(&b, 0), w32(&b, 0), w32(&b, 0);  // phrase extra info, linked difficulties, actions, events
-  uint32_t nchanges = tones_build(c, tone_names, 0);
+  uint32_t nchanges = tones_build(c, tone_names, 0, max_tones);
   sb_sng_tone *changes = calloc(nchanges + 1, sizeof *changes);
   if (!changes) {
     fail(&s, "out of memory");
     goto out;
   }
   memset(tone_names, 0, sizeof tone_names);
-  tones_build(c, tone_names, changes);
+  tones_build(c, tone_names, changes, max_tones);
   w32(&b, nchanges);
   for (uint32_t i = 0; i < nchanges; i++) wf(&b, (float)changes[i].t), w32(&b, changes[i].id);
   free(changes);
@@ -1048,14 +1108,15 @@ uint8_t *sb_sng_payload(const sb_chart *c, const sb_sng_opts *o, sb_sng_facts *f
   w8(&b, c->capo > 0 ? c->capo : -1);
   wstr(&b, "1-1-25 0:00", 32);
   w16(&b, 1), wf(&b, s.length);
-  w32(&b, SB_STRINGS);
-  for (int k = 0; k < SB_STRINGS; k++) w16(&b, c->tuning[k]);
+  w32(&b, (uint32_t)s.width);
+  for (int k = 0; k < s.width; k++) w16(&b, c->tuning[k]);
   wf(&b, s.first_note), wf(&b, s.first_note), w32(&b, s.nlevels - 1);
+  if (s.native) wz(&b, native_slack(&s));
   if (b.bad || lv.bad) {
     fail(&s, "out of memory, or a song file past %u MiB", MAX_PAYLOAD >> 20);
     goto out;
   }
-  if (facts && !facts_fill(&s, facts, nchanges)) {
+  if (facts && !facts_fill(&s, facts, nchanges, max_tones)) {
     sb_sng_facts_free(facts);
     fail(&s, "out of memory");
     goto out;

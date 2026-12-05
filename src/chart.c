@@ -20,7 +20,7 @@
 //   sorted     notes, chords, anchors, hand shapes, phrases, levels, beats, sections, tone changes, stably: hand
 //              shapes that start together keep the file's order, which decides which of them a chord is in
 //   ignored    keys this does not know; a song timeline that is not JSON
-// Refused, with the reason: a file that is not JSON or not an object, a tuning of more than six strings, more than
+// Refused, with the reason: a file that is not JSON or not an object, a tuning of more than eight strings, more than
 // SB_MAX_EVENTS notes and chords at one difficulty (the song file's own limit), a chart without a usable note or
 // chord. Beats, sections and phrases that are missing are not made here: the song file writer makes them (sng.c),
 // since they are the song file's and not the chart's.
@@ -48,7 +48,10 @@ typedef struct {
   char *err;
   size_t errlen;
   sb_chart *c;
+  int strings;  // the string count asked for, 0: the chart's own
 } rd;
+
+static yyjson_doc *json_read(rd *r, const char *d, size_t n, const char *what);
 
 static int fail(rd *r, const char *fmt, ...) {
   if (r->errlen) {
@@ -387,7 +390,7 @@ static int part_read(rd *r, yyjson_val *obj, sb_part *p) {
   bendv bv = {0};
   int ok = 0, got;
   if (!(p->notes = alloc(r, nn, sizeof *p->notes)) || !(p->chords = alloc(r, nc, sizeof *p->chords)) ||
-      !(p->cnotes = alloc(r, nc * SB_STRINGS, sizeof *p->cnotes)) ||
+      !(p->cnotes = alloc(r, nc * SB_MAX_STRINGS, sizeof *p->cnotes)) ||
       !(p->anchors = alloc(r, yyjson_arr_size(anchors), sizeof *p->anchors)) ||
       !(p->shapes = alloc(r, yyjson_arr_size(shapes), sizeof *p->shapes)))
     goto out;
@@ -412,7 +415,7 @@ static int part_read(rd *r, yyjson_val *obj, sb_part *p) {
     yyjson_arr_foreach(cn, j, jmax, n) {
       sb_note x;
       if ((got = note_read(r, n, &x, 1, ch->t, &bv)) < 0) goto out;
-      if (!got || seen & 1u << x.s) {  // six strings, so six notes at most get past this
+      if (!got || seen & 1u << x.s) {  // eight strings at most, so eight notes at most get past this
         fixed(r, SB_R_NOTES_DROPPED, 1);
         bv.n = got ? x.bend0 : bv.n;
         continue;
@@ -646,9 +649,9 @@ static int timeline_read(rd *r, yyjson_val *obj) {
 }
 
 // The tone names and the times they change at. What the tones are (gear, rigs) is another reader's business.
-static int tones_read(rd *r, yyjson_val *root) {
+static int tones_from(rd *r, yyjson_val *t) {
   sb_chart *c = r->c;
-  yyjson_val *t = yyjson_obj_get(root, "tones"), *a, *o;
+  yyjson_val *a, *o;
   size_t i, max;
   if (!yyjson_is_obj(t)) return 1;
   if (yyjson_is_str(yyjson_obj_get(t, "base"))) text(r, t, "base", c->tone_base, sizeof c->tone_base);
@@ -670,6 +673,19 @@ static int tones_read(rd *r, yyjson_val *root) {
   return 1;
 }
 
+static int tones_read(rd *r, yyjson_val *root) { return tones_from(r, yyjson_obj_get(root, "tones")); }
+
+int sb_chart_set_tones(sb_chart *c, const char *json, size_t n) {
+  char none[1];
+  rd r = {none, 0, c, 0};
+  yyjson_doc *doc = json_read(&r, json, n, "the tones");
+  free(c->tones);
+  c->tones = 0, c->ntones = 0, c->tone_base[0] = 0;
+  int ok = doc && tones_from(&r, yyjson_doc_get_root(doc));
+  yyjson_doc_free(doc);
+  return ok;
+}
+
 static int chart_read(rd *r, yyjson_val *root, yyjson_val *timeline) {
   sb_chart *c = r->c;
   yyjson_val *a, *v;
@@ -677,13 +693,19 @@ static int chart_read(rd *r, yyjson_val *root, yyjson_val *timeline) {
   if (!yyjson_is_obj(root)) return fail(r, "not an arrangement: the file is not a JSON object");
   text(r, root, "name", c->name, sizeof c->name);
   a = list(r, root, "tuning");
-  if (yyjson_arr_size(a) > SB_STRINGS) return fail(r, "%zu strings: this takes arrangements of up to six", yyjson_arr_size(a));
-  c->strings = (int)yyjson_arr_size(a);
+  if (!r->strings && yyjson_arr_size(a) > SB_MAX_STRINGS)
+    return fail(r, "%zu strings: this takes arrangements of up to eight", yyjson_arr_size(a));
+  c->strings = c->file_strings = (int)yyjson_arr_size(a);
   yyjson_arr_foreach(a, i, max, v) {
     double d = 0;
+    if (i >= SB_MAX_STRINGS) break;  // strings past the count asked for
     if (!number(v, &d)) d = 0, fixed(r, SB_R_VALUES_DEFAULTED, 1);
     d = rint(d);
     c->tuning[i] = (int)(d < -24 ? -24 : d > 24 ? 24 : d);
+  }
+  if (r->strings) {  // the count asked for wins; the chart's steps stand in for the strings it names
+    for (int k = r->strings; k < SB_MAX_STRINGS; k++) c->tuning[k] = 0;
+    c->strings = r->strings;
   }
   if (!c->strings) c->strings = SB_STRINGS;
   c->capo = integer(r, root, "capo", 0, 0, SB_MAX_FRET);
@@ -711,6 +733,22 @@ static int chart_read(rd *r, yyjson_val *root, yyjson_val *timeline) {
   return 1;
 }
 
+static int part_top(const sb_part *p, int top) {
+  for (uint32_t i = 0; i < p->nnotes; i++) top = p->notes[i].s > top ? p->notes[i].s : top;
+  for (uint32_t i = 0; i < p->ncnotes; i++) top = p->cnotes[i].s > top ? p->cnotes[i].s : top;
+  return top;
+}
+
+int sb_chart_top_string(const sb_chart *c) {
+  int top = part_top(&c->flat, -1);
+  for (uint32_t i = 0; i < c->nphrases; i++)
+    for (uint32_t l = 0; l < c->phrases[i].nlevels; l++) top = part_top(&c->phrases[i].levels[l], top);
+  for (uint32_t i = 0; i < c->ntemplates; i++)
+    for (int k = SB_MAX_STRINGS; k-- > top + 1;)
+      if (c->templates[i].frets[k] >= 0) top = k;
+  return top;
+}
+
 void sb_chart_free(sb_chart *c) {
   if (!c) return;
   part_free(&c->flat);
@@ -729,8 +767,13 @@ static yyjson_doc *json_read(rd *r, const char *d, size_t n, const char *what) {
 }
 
 sb_chart *sb_chart_parse(const char *json, size_t n, const char *timeline, size_t tn, char *err, size_t errlen) {
+  return sb_chart_parse_strings(json, n, timeline, tn, 0, err, errlen);
+}
+
+sb_chart *sb_chart_parse_strings(const char *json, size_t n, const char *timeline, size_t tn, int strings, char *err,
+                                 size_t errlen) {
   char none[1];
-  rd r = {err, errlen, 0}, quiet = {none, 0, 0};
+  rd r = {err, errlen, 0, strings >= 1 && strings <= SB_MAX_STRINGS ? strings : 0}, quiet = {none, 0, 0, 0};
   if (errlen) err[0] = 0;
   yyjson_doc *doc = json_read(&r, json, n, "the arrangement"), *tdoc = 0;
   if (!doc) return 0;

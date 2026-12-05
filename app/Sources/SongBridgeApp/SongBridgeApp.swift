@@ -45,6 +45,16 @@ struct ContentView: View {
                     }
                 }
             }
+            if installer.state != .noRearmed {
+                Toggle(isOn: Binding(get: { installer.extendedTones }, set: { installer.setExtendedTones($0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Feedpak tones past four (Tone_E to Tone_Z)")
+                        Text("Needs rearmed-mods' Seven-String Guitar on RS Re-ARMed 1.22.0 or later; without it those "
+                            + "tone changes are left out, as when this is off.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             if let message = installer.message {
                 Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
             }

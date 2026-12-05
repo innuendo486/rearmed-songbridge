@@ -18,6 +18,9 @@ final class Installer: ObservableObject {
     @Published private(set) var state: State = .notInstalled
     @Published private(set) var message: String?
     @Published private(set) var editionNames: [String] = []
+    // songbridge.ini's extended_tones: a feedpak arrangement's tone changes past Tone_D (Tone_E to Tone_Z), which
+    // rearmed-mods' Seven-String Guitar plays. The mod reads the file when the game starts.
+    @Published private(set) var extendedTones = false
 
     static let fileName = "songbridge.dylib"
     private static let versionMarker = Data("songbridge-version:".utf8)
@@ -57,10 +60,14 @@ final class Installer: ObservableObject {
         editions.first.map { $0.folder.appendingPathComponent("game/dlc", isDirectory: true) }
     }
 
+    // The mod's settings, one file for both editions (songbridge.c reads it)
+    var settingsURL: URL { home.appendingPathComponent("songbridge.ini") }
+
     func refresh() {
         message = nil
         let fm = FileManager.default
         editionNames = editions.map(\.name)
+        extendedTones = Self.setting("extended_tones", in: (try? String(contentsOf: settingsURL, encoding: .utf8)) ?? "")
         guard !editions.isEmpty else { state = .noRearmed; return }
         guard let bundled, let bundledVersion else { state = .noBundledLibrary; return }
         let installed = editions.map { installedURL($0.folder) }.filter { fm.fileExists(atPath: $0.path) }
@@ -123,6 +130,45 @@ final class Installer: ObservableObject {
         }
         refresh()
         message = result
+    }
+
+    func setExtendedTones(_ on: Bool) {
+        let old = (try? String(contentsOf: settingsURL, encoding: .utf8)) ?? ""
+        do {
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try Self.setting("extended_tones", on ? "on" : "off", in: old).write(to: settingsURL, atomically: true, encoding: .utf8)
+            extendedTones = on
+            message = "RS Re-ARMed uses this from its next start."
+        } catch {
+            message = "The setting could not be saved: \(error.localizedDescription)"
+        }
+    }
+
+    // A "name = value" line's value is on (on, 1, true, yes), as the mod reads it
+    nonisolated static func setting(_ name: String, in text: String) -> Bool {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: "=", maxSplits: 1)
+            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == name else { continue }
+            let value = parts[1].split(whereSeparator: { " \t#;".contains($0) }).first.map { $0.lowercased() } ?? ""
+            return ["on", "1", "true", "yes"].contains(value)
+        }
+        return false
+    }
+
+    // text with the setting's line set to value (added when there is none), the other lines as they are
+    nonisolated static func setting(_ name: String, _ value: String, in text: String) -> String {
+        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+        if lines.last == "" { lines.removeLast() }
+        let line = "\(name) = \(value)"
+        if let i = lines.firstIndex(where: {
+            $0.split(separator: "=", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased() == name && $0.contains("=")
+        }) {
+            lines[i] = line
+        } else {
+            if lines.isEmpty { lines.append("# Re-ARMed Song Bridge's settings: the game reads them when it starts") }
+            lines.append(line)
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 
     // Versions are major.minor.patch (VERSION); one that doesn't parse is never newer

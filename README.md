@@ -39,6 +39,18 @@ the song's vocals, and tones the package carries in the game's form are used as 
 what a package turns into are kept in `~/Library/Caches/RS Re-ARMed/songbridge` (`RS_SONGBRIDGE_CACHE` names another
 folder), so that only a package's first start takes a moment. That folder can be deleted at any time.
 
+A 7- or 8-string guitar and a 5- or 6-string bass are served in RS Extended Range's native form (the package's archive
+a native package, `PSXR`, with charts as wide as the instrument), so an edition plays them only with rearmed-mods'
+Seven-String Guitar with Plain Packages on, as it would a native package. A 6-string bass written as feedBack writes
+one (steps from the guitar's standard, a cent offset of an octave down) is read as the B E A D G C it is. Tones the
+manifest gives an arrangement (its `tones`) take the place of the chart's.
+
+The game has four tones an arrangement changes between; a package's changes to more are left out. With
+`extended_tones = on` in `~/Library/Application Support/RS Re-ARMed/songbridge.ini` (the app's **Feedpak tones past
+four**; `RS_SONGBRIDGE_SETTINGS` names another file) they are written as Tone_E to Tone_Z, up to 26 in all. Only
+rearmed-mods' Seven-String Guitar (on RS Re-ARMed 1.22.0 or later) plays those; without it the changes are left out
+as before. The setting is read when the game starts.
+
 It is experimental: two packages have been played, in both editions. What it does not do yet:
 
 - **More than one lyric track.** The package's primary lyrics are the song's; translations and transliterations are
@@ -49,7 +61,8 @@ It is experimental: two packages have been played, in both editions. What it doe
   other codewords, the audio's codewords are written again; the sound is the same, bit for bit. A package with only
   Opus, MP3 or a Vorbis whose codebooks the game has nothing like is not served. A package without a full mix plays
   one of its stems.
-- **More than six strings, drums, keys, notation.** Arrangements the game has no place for are left out.
+- **More than eight strings (six on a bass), drums, keys, notation.** Arrangements the game has no place for are left
+  out; a guitar chart with more strings keeps its lowest eight (the notes above are left out, and said so).
 - **Tones made outside the game.** Without a tone in the game's own form an arrangement gets a plain default tone.
 - **Phrase names.** The package format has none, so every phrase counts as its own: the game's difficulty for one
   chorus does not carry to the next.
@@ -80,8 +93,10 @@ exports in `~/Downloads`, a 7-string lead with a 5-string bass and a stock rhyth
 there), and packages made from a sample: a 7- and an 8-string lead, a 5- and a 6-string bass, and an encrypted
 7-string one, with the sample itself as the stock control.
 The parts a feedpak's archive is made of have tests of their own: `--test-pak`, `--test-varc`, `--test-wem`,
-`--test-cache`, `--test-feed` (`--pak FILE` for each package to try), and `tests/build_*_test.sh` for the song file
-writer, the manifests, the sound banks and the album art. Some need the game's codebook library, which the game
+`--test-cache`, `--test-feed` (`--pak FILE` for each package to try, the zip or the folder form; the first zip is also
+made into a package of extended instruments and the manifest's own tones), and `tests/build_*_test.sh` for the song
+file writer, the manifests, the sound banks and the album art. Where rearmed-mods is checked out (`RS_MODS`, default
+`~/src/rearmed-mods`), the native charts and manifests written are also read by its own reader of the format. Some need the game's codebook library, which the game
 gives at run time and rearmed-mods' stems helper keeps a copy of; without it they say so and skip.
 
 `vendor/` has libyaml and yyjson (MIT; `vendor/README.md`).

@@ -9,7 +9,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SB_STRINGS = 6, SB_MAX_FRET = 24, SB_MAX_DIFFICULTY = 35 };
+// SB_STRINGS: the game's own song file's strings; SB_MAX_STRINGS: an extended guitar's (8; an extended bass has 6)
+enum { SB_STRINGS = 6, SB_MAX_STRINGS = 8, SB_MAX_FRET = 24, SB_MAX_DIFFICULTY = 35 };
 // At most this many notes and chords together at one difficulty (the song file counts them in 16 bits)
 #define SB_MAX_EVENTS 32767u
 
@@ -86,7 +87,7 @@ typedef struct sb_phrase {
 
 typedef struct sb_template {
   char name[32], display[32];  // display is name when the file gives none
-  int8_t frets[SB_STRINGS], fingers[SB_STRINGS];  // -1: string not played; no finger
+  int8_t frets[SB_MAX_STRINGS], fingers[SB_MAX_STRINGS];  // -1: string not played; no finger
   uint8_t arp;
 } sb_template;
 
@@ -130,8 +131,9 @@ const char *sb_repair_name(int which);
 
 typedef struct sb_chart {
   char name[64];
-  int strings;             // the tuning's length: 1 to 6 (6 when the file has no tuning)
-  int tuning[SB_STRINGS];  // semitones from standard, lowest string first; 0 past `strings`
+  int strings;                 // the tuning's length: 1 to 8 (6 when the file has no tuning), or the count asked for
+  int tuning[SB_MAX_STRINGS];  // semitones from the instrument's standard, lowest string first; 0 past `strings`
+  int file_strings;            // the length of the file's own tuning (0: it has none), whatever `strings` came to
   int capo;
   double cents;
   sb_part flat;  // the hardest play
@@ -148,9 +150,19 @@ typedef struct sb_chart {
 // The arrangement in json[0..n) (comments and trailing commas allowed) with the beats and sections of the song
 // timeline in timeline[0..tn) (song_timeline.json; 0: the ones in the arrangement itself). 0 with the reason in err
 // (when errlen > 0) only when there is nothing to play or the song file cannot hold it: not JSON, a tuning of more
-// than six strings, no usable note or chord, more than SB_MAX_EVENTS notes and chords at one difficulty. A fret
+// than eight strings, no usable note or chord, more than SB_MAX_EVENTS notes and chords at one difficulty. A fret
 // above 24 is clamped to 24, not refused. Free with sb_chart_free. From any thread.
 sb_chart *sb_chart_parse(const char *json, size_t n, const char *timeline, size_t tn, char *err, size_t errlen);
+// The same with the string count given (1 to 8: a package's manifest says how many strings the instrument has, and
+// its tuning wins over the chart's own), so that notes on strings the chart's own tuning leaves out are read; 0: the
+// chart's own count, as sb_chart_parse
+sb_chart *sb_chart_parse_strings(const char *json, size_t n, const char *timeline, size_t tn, int strings, char *err,
+                                 size_t errlen);
 void sb_chart_free(sb_chart *c);
+// The tones of a "tones" object in JSON (feedpak-spec 6.9: base, changes) in place of the chart's own: a package's
+// manifest entry gives them so (spec 5.2), whole. 0 when it is no JSON (the chart then has no tones).
+int sb_chart_set_tones(sb_chart *c, const char *json, size_t n);
+// The highest string a note, a chord's note or a template plays, -1 when none does
+int sb_chart_top_string(const sb_chart *c);
 
 #endif

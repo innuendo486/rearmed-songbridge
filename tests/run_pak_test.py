@@ -5,7 +5,7 @@ Packages are made here in the three forms a feedpak has (a folder, a zip with st
 ones); paktest must say the same of each, and what the manifest written here means. Packages the reader must refuse
 are checked for the reason, and damaged zips must not crash it. With --pak, each real .feedpak is read too and every
 file the manifest names compared with Python's zipfile."""
-import argparse, os, subprocess, sys, tempfile, zipfile, zlib
+import argparse, json, os, re, subprocess, sys, tempfile, zipfile, zlib
 
 checks = 0
 
@@ -31,6 +31,22 @@ stems:
   - id: full
     file: stems/full.ogg
     default: true
+"""
+
+# an arrangement's own tones in the manifest (spec 5.2): every YAML form, read as the JSON the chart would have
+TONES = """    tones:
+      base: Clean
+      changes:
+        - {t: 12.5, name: Lead}
+        - t: 30
+          name: "Crunch"
+      definitions:
+        - Key: Clean
+          Volume: '-12'
+          IsCustom: true
+          Knobs: {Gain: 5.5e1, 'a "q"': x\\y}
+          Empty: ~
+          Words: [Clean, 'it''s']
 """
 
 # by hand: comments, quotes, flow and block lists, booleans as words, nulls, keys the reader does not know
@@ -194,6 +210,10 @@ def main():
                ("arrangement-odd", MINIMAL.replace("  - id: lead\n", "  - 17\n  - name: Nameless\n    file: arrangements/lead.json\n  - id: lead\n"),
                 ["warning arrangement 1 is not a mapping: left out", "arrangement arrangement-2 name Nameless", "warning arrangement 2 has no id",
                  "arrangement lead name Lead"], []),
+               ("tones", MINIMAL.replace("    capo: 0\n", "    capo: 0\n" + TONES),
+                ['tones lead {"base":"Clean","changes":[{"t":12.5,"name":"Lead"},{"t":30,"name":"Crunch"}],'], ["warning"]),
+               ("tones-a-list", MINIMAL.replace("    capo: 0\n", "    capo: 0\n    tones: [Clean, Lead]\n"),
+                ["warning arrangement lead: tones that are no mapping: the chart's are used"], ["tones lead"]),
                ("numbers-as-words", MINIMAL.replace("duration: 320.5", "duration: about five minutes\nyear: MCMXCIV").replace("capo: 0", "capo: second fret"),
                 ["duration 0.000", "year 0", "capo 0"], [])]
         for tag, manifest, want, unwanted in odd:
@@ -204,6 +224,11 @@ def main():
                     ok(w in said_, "%s (%s): %r in\n%s" % (tag, os.path.basename(f), w, said_))
                 for w in unwanted:
                     ok(w not in said_, "%s (%s): no %r in\n%s" % (tag, os.path.basename(f), w, said_))
+                if tag == "tones":
+                    got = json.loads(re.search(r"^tones lead (.*)$", said_, re.M).group(1))
+                    ok(got == {"base": "Clean", "changes": [{"t": 12.5, "name": "Lead"}, {"t": 30, "name": "Crunch"}],
+                               "definitions": [{"Key": "Clean", "Volume": "-12", "IsCustom": True, "Knobs": {"Gain": 55.0, 'a "q"': "x\\y"},
+                                                "Empty": None, "Words": ["Clean", "it's"]}]}, "the tones as JSON: %r" % got)
         made, said_ = run(os.path.join(tmp, "no-title.feedpak"))
         ok("title no-title\n" in said_, "a song with no title is named by its file: " + said_)
 
