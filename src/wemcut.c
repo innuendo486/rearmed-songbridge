@@ -127,7 +127,7 @@ typedef struct {
   const uint8_t *d;  // "data"
   size_t n;
   uint32_t bs[2], nmodes;
-  unsigned mode_bits;
+  unsigned mode_bits, whole;  // whole: the packets keep their type bit (the two block sizes are one; see wem.c)
   uint8_t long_[64];
 } src;
 
@@ -144,7 +144,7 @@ static int step(const src *s, pos *a) {
   size_t len = u16(s->d + a->o);
   if (len > s->n - a->o - 2) return 0;
   if (!len) return -1;
-  uint32_t mode = s->d[a->o + 2] & ((1u << s->mode_bits) - 1);
+  uint32_t mode = (uint32_t)(s->d[a->o + 2] >> s->whole) & ((1u << s->mode_bits) - 1);
   if (mode >= s->nmodes) return -1;
   uint32_t cur = s->bs[s->long_[mode]];
   if (a->count) a->frames += (a->prev + cur) / 4;
@@ -179,7 +179,7 @@ uint8_t *sb_wem_preview(const uint8_t *wem, size_t n, double start, double secon
   s.bs[0] = 1u << e0, s.bs[1] = 1u << e1;
   s.nmodes = modes(s.d + seek + 2, setup_len, channels, s.long_);
   if (!s.nmodes) return none(err, errlen, "a damaged setup packet");
-  s.mode_bits = ilog(s.nmodes - 1);
+  s.mode_bits = ilog(s.nmodes - 1), s.whole = e0 == e1;
 
   // the whole stream's length: by its packets, less what the header says is decoded past the end
   pos all = {first, 0, 0, 0};

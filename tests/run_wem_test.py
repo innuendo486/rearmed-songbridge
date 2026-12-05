@@ -62,8 +62,8 @@ def main():
                         "tremolo", "3", "90", "fade", "0.5", "20", "2", "pad", "0.3", "0.7"], check=True, capture_output=True)
         made = [("q5-48k", ["-C", "5"], True), ("q2-48k", ["-C", "2"], True), ("q8-48k", ["-C", "8"], True),
                 ("q5-44k", ["-r", "44100", "-C", "5"], True), ("q5-mono", ["-c", "1", "-C", "5"], True),
-                # one block size only: vgmstream does not play these, so only that the file is made
-                ("q0-22k", ["-r", "22050", "-C", "0"], False)]
+                # one block size only: the packets keep their window flags
+                ("q0-22k", ["-r", "22050", "-C", "0"], True)]
         for tag, opts, decode in made:
             ogg = os.path.join(tmp, tag + ".ogg")
             subprocess.run(["sox", wav] + opts + [ogg], check=True, capture_output=True)
@@ -79,15 +79,19 @@ def main():
                           ("headers-only.ogg", "")):
             made_, said = convert(os.path.join(tmp, name), os.path.join(tmp, "no.wem"))
             ok(not made_ and why in said, "%s is refused for its reason: %s" % (name, said))
-        if shutil.which("ffmpeg"):  # ffmpeg's own Vorbis encoder: codebooks the game lacks
+        # ffmpeg's own Vorbis encoder: codebooks the library has only with other codewords (the audio's are written
+        # again), one block size
+        fuzz = ["q5-48k.ogg"]
+        if shutil.which("ffmpeg"):
             nat = os.path.join(tmp, "native.ogg")
             r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-c:a", "vorbis", "-strict", "experimental", nat], capture_output=True)
             if r.returncode == 0:
-                made_, said = convert(nat, os.path.join(tmp, "no.wem"))
-                ok(not made_ and "not one the game has" in said, "another encoder's codebooks are refused: " + said)
-        r = subprocess.run([a.wemtest, a.codebooks, os.path.join(tmp, "q5-48k.ogg"), "--fuzz", "1500"], capture_output=True, text=True)
-        ok(r.returncode == 0, "damaged copies: %s%s" % (r.stdout, r.stderr[-2000:]))
-        print("damaged copies:", r.stdout.strip())
+                same_audio(nat, tmp, "ffmpeg-native")
+                fuzz.append("native.ogg")
+        for name in fuzz:
+            r = subprocess.run([a.wemtest, a.codebooks, os.path.join(tmp, name), "--fuzz", "1500"], capture_output=True, text=True)
+            ok(r.returncode == 0, "damaged copies of %s: %s%s" % (name, r.stdout, r.stderr[-2000:]))
+            print("damaged copies of %s:" % name, r.stdout.strip())
         if a.oggs:
             n = 0
             for name in sorted(os.listdir(a.oggs)):

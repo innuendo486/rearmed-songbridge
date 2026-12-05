@@ -43,9 +43,12 @@ It is experimental: two packages have been played, in both editions. What it doe
 
 - **More than one lyric track.** The package's primary lyrics are the song's; translations and transliterations are
   left out.
-- **Audio the game cannot be given as it is.** Only Ogg Vorbis whose codebooks the game has (what libvorbis writes)
-  can be repacked; a package with only Opus, MP3 or another encoder's Vorbis is not served. A package without a full
-  mix plays one of its stems.
+- **Audio the game cannot be given as it is.** Ogg Vorbis is repacked when every codebook it uses decodes to entries
+  (and values) that a codebook in the game's library has: what libvorbis writes, old versions included (feedBack's
+  packages from the 2003 libvorbis 1.0.1), and what ffmpeg's own Vorbis encoder writes. Where the game's codebook has
+  other codewords, the audio's codewords are written again; the sound is the same, bit for bit. A package with only
+  Opus, MP3 or a Vorbis whose codebooks the game has nothing like is not served. A package without a full mix plays
+  one of its stems.
 - **More than six strings, drums, keys, notation.** Arrangements the game has no place for are left out.
 - **Tones made outside the game.** Without a tone in the game's own form an arrangement gets a plain default tone.
 - **Phrase names.** The package format has none, so every phrase counts as its own: the game's difficulty for one

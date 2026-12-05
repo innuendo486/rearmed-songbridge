@@ -1,6 +1,7 @@
 // An Ogg Vorbis file as the game's own audio file (.wem, Wwise Vorbis), without decoding it: the same packets, as the
 // game's decoder reads them. That decoder takes its codebooks from a library the game carries, so only a file whose
-// codebooks are all in the library can be made (the ones libvorbis writes are).
+// codebooks the library has can be made: as they are (what libvorbis writes now), or with the same entries and values
+// under other codewords (an old libvorbis', ffmpeg's own encoder's), when the audio's codewords are written again.
 #ifndef SB_WEM_H
 #define SB_WEM_H
 
