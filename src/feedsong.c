@@ -24,6 +24,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <yyjson.h>
+#ifdef __linux__
+#include <zlib.h>
+#endif
 
 #include "art.h"
 #include "bank.h"
@@ -569,7 +572,15 @@ sb_feedsong *sb_feedsong_open(const char *path, int platform, const char *cache_
     }
   }
   // what was made with Tone_E and on is kept apart from what was made without
-  s->ck = (sb_cache_key){s->path, st.st_size, st.st_mtimespec.tv_sec, platform, VERSION | (sb_feedsong_tones > 4 ? 0x10000u : 0)};
+  uint32_t version = VERSION | (sb_feedsong_tones > 4 ? 0x10000u : 0);
+#ifdef __linux__
+  // and on Linux what one zlib packed from what another did: it is the system's (zlib-ng on some), whose packed
+  // sizes can change with an update
+  uint32_t z = 2166136261u;
+  for (const char *v = zlibVersion(); *v; v++) z = (z ^ (uint8_t)*v) * 16777619u;
+  version |= z << 17;
+#endif
+  s->ck = (sb_cache_key){s->path, st.st_size, st.st_mtimespec.tv_sec, platform, version};
   sb_cache_set set = {0};
   if (s->cache_dir && sb_cache_load(s->cache_dir, &s->ck, &set)) {
     if ((s->e = calloc(set.n, sizeof *s->e))) {

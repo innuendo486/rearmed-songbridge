@@ -1,0 +1,6 @@
+/* What songbridge.so shows the program and the other mods on Linux: the loader's mark of a mod, nothing else (the
+   vendored libraries' and linux/compat.c's names are the mod's own; build.sh). */
+{
+  global: rc_mod_abi;
+  local: *;
+};

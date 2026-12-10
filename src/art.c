@@ -17,21 +17,39 @@
 // them when the first colour is the larger number. When it is not, 2 is the midpoint and 3 is transparent black:
 // that form is never written here.
 //
-// The picture is read and scaled by ImageIO and CoreGraphics (its best interpolation, into sRGB, over black), then
-// each block is fitted: the two colours start at the ends of the pixels' spread along their principal axis, and are
+// The picture is read and scaled by ImageIO and CoreGraphics on the Mac (its best interpolation, into sRGB, over
+// black); on Linux it is read by stb_image (vendor/stb: JPEG and PNG, its colours taken as sRGB) and scaled here, over
+// black, by the area each source pixel covers (a box filter; one that is enlarged, between its pixels). Then each
+// block is fitted: the two colours start at the ends of the pixels' spread along their principal axis, and are
 // then moved, a few times, to the least-squares best for the pixels each index got, and last by single steps while
 // the block's error falls. A block of one colour takes the pair of colours whose third lies nearest to it, which two
 // equal colours seldom reach. All channels weigh the same.
 #include "art.h"
 
-#include <CoreFoundation/CoreFoundation.h>
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define MAX_EDGE 16384  // a picture larger than this on a side is not a cover; it would take a gigabyte to open
+
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
+#else
+// stb_image's readers of the two formats a cover comes in, nothing else of it, and nothing larger than MAX_EDGE
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_MAX_DIMENSIONS MAX_EDGE
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+// (the parts of stb_image that are left out leave some of its functions unused, which the compiler says at the end)
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "stb_image.h"
+#endif
 #define DARK 24         // the plain cover's grey: a value both 5 and 6 bits hold exactly
 #define REFINE 4        // least-squares rounds a block at most; they stop when one does not help
 #define CLIMB 16        // passes of single steps after them at most; they stop likewise
@@ -245,6 +263,7 @@ void sb_art_dxt1(const uint8_t *rgbx, int px, uint8_t *out) {
 
 // --- the picture -------------------------------------------------------------------------------------------------
 // The picture scaled to cover px x px, as red, green, blue and a spare byte a pixel into rgbx: 1, or 0
+#ifdef __APPLE__
 static int scaled(const uint8_t *image, size_t n, int px, uint8_t *rgbx) {
   int done = 0;
   CFDataRef data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, image, (CFIndex)n, kCFAllocatorNull);
@@ -271,6 +290,87 @@ static int scaled(const uint8_t *image, size_t n, int px, uint8_t *rgbx) {
   if (data) CFRelease(data);
   return done;
 }
+#else
+// Along one side: for each of the px pixels of the square, the source pixels it is made of and their weights. A pixel
+// of the square covers [(i - o) / s, (i + 1 - o) / s) of the source (s the scale, o where the source starts); smaller
+// than the source's pixels, it is the source between its two nearest pixels' centres instead.
+typedef struct {
+  int first, count;  // into the weights
+} span;
+
+static int spans(int n, int px, double s, double o, span *sp, int *at, double *w) {
+  int k = 0;
+  for (int i = 0; i < px; i++) {
+    sp[i].first = k;
+    if (s <= 1) {  // smaller: the area each source pixel covers
+      double a = (i - o) / s, b = (i + 1 - o) / s, sum = 0;
+      if (a < 0) a = 0;
+      if (b > n) b = n;
+      for (int j = (int)floor(a); j < n && j < b; j++) {
+        double lo = j > a ? j : a, hi = j + 1 < b ? j + 1 : b;
+        if (hi <= lo) continue;
+        at[k] = j, w[k] = hi - lo, sum += hi - lo, k++;
+      }
+      for (int q = sp[i].first; q < k && sum > 0; q++) w[q] /= sum;
+    } else {  // larger: between the two nearest source pixels' centres
+      double c = (i + 0.5 - o) / s - 0.5, f = c - floor(c);
+      int j = (int)floor(c);
+      int j0 = j < 0 ? 0 : j > n - 1 ? n - 1 : j, j1 = j + 1 < 0 ? 0 : j + 1 > n - 1 ? n - 1 : j + 1;
+      at[k] = j0, w[k] = 1 - f, k++;
+      at[k] = j1, w[k] = f, k++;
+    }
+    sp[i].count = k - sp[i].first;
+  }
+  return k;
+}
+
+static int scaled(const uint8_t *image, size_t n, int px, uint8_t *rgbx) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t *src = n <= (size_t)INT32_MAX ? stbi_load_from_memory(image, (int)n, &w, &h, &comp, 4) : 0;
+  if (!src) return 0;
+  int done = 0;
+  // the shorter side fills the square, the longer one hangs over both edges alike
+  double s = (double)px / (double)(w < h ? w : h), ox = (px - w * s) / 2, oy = (px - h * s) / 2;
+  // a square's pixel takes at most the source pixels its side covers, and two more for its ends
+  int most = (int)ceil(1 / (s < 1 ? s : 1)) + 2;
+  span *sx = malloc((size_t)px * sizeof *sx), *sy = malloc((size_t)px * sizeof *sy);
+  int *ax = malloc((size_t)px * (size_t)most * sizeof *ax), *ay = malloc((size_t)px * (size_t)most * sizeof *ay);
+  double *wx = malloc((size_t)px * (size_t)most * sizeof *wx), *wy = malloc((size_t)px * (size_t)most * sizeof *wy);
+  float *rows = malloc((size_t)h * (size_t)px * 3 * sizeof *rows);  // each source row narrowed to px pixels
+  if (sx && sy && ax && ay && wx && wy && rows) {
+    spans(w, px, s, ox, sx, ax, wx);
+    spans(h, px, s, oy, sy, ay, wy);
+    for (int y = 0; y < h; y++) {
+      const uint8_t *r = src + (size_t)y * (size_t)w * 4;
+      float *o = rows + (size_t)y * (size_t)px * 3;
+      for (int x = 0; x < px; x++) {
+        double c[3] = {0, 0, 0};
+        for (int q = sx[x].first; q < sx[x].first + sx[x].count; q++) {
+          const uint8_t *p = r + (size_t)ax[q] * 4;
+          double a = wx[q] * p[3] / 255.0;  // over black
+          c[0] += a * p[0], c[1] += a * p[1], c[2] += a * p[2];
+        }
+        o[3 * x] = (float)c[0], o[3 * x + 1] = (float)c[1], o[3 * x + 2] = (float)c[2];
+      }
+    }
+    for (int y = 0; y < px; y++)
+      for (int x = 0; x < px; x++) {
+        double c[3] = {0, 0, 0};
+        for (int q = sy[y].first; q < sy[y].first + sy[y].count; q++) {
+          const float *p = rows + ((size_t)ay[q] * (size_t)px + (size_t)x) * 3;
+          c[0] += wy[q] * p[0], c[1] += wy[q] * p[1], c[2] += wy[q] * p[2];
+        }
+        uint8_t *d = rgbx + ((size_t)y * (size_t)px + (size_t)x) * 4;
+        for (int k = 0; k < 3; k++) d[k] = (uint8_t)(c[k] < 0 ? 0 : c[k] > 255 ? 255 : (int)(c[k] + 0.5));
+        d[3] = 0;
+      }
+    done = 1;
+  }
+  free(sx), free(sy), free(ax), free(ay), free(wx), free(wy), free(rows);
+  stbi_image_free(src);
+  return done;
+}
+#endif
 
 int sb_art_dds(const uint8_t *image, size_t n, int px, uint8_t *out) {
   if (!sb_art_size(px) || !out) return -1;

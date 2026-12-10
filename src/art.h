@@ -12,7 +12,7 @@
 // The size of the texture of edge px (64, 128 or 256): 2176, 8320, 32896. 0 for any other edge.
 size_t sb_art_size(int px);
 
-// The texture of edge px of the picture image[0..n) (JPEG, PNG, or anything else ImageIO reads), sb_art_size(px)
+// The texture of edge px of the picture image[0..n) (JPEG, PNG, or on the Mac anything else ImageIO reads), sb_art_size(px)
 // bytes into out. The picture is scaled to cover the square: one that is not square loses the ends of its longer
 // side, half at each end. Transparent parts come out black.
 // 1: the picture's texture. 0: the picture is missing (image is 0 or n is 0) or cannot be read, and out is the plain
