@@ -9,7 +9,9 @@
 // A feedpak (x.feedpak, a zip file or a folder: feedsong.h) there is listed as x with this edition's suffix and served
 // as the song archive made of it, under the same rules: its song is shown once, and an archive wins over a package.
 // The sizes of what it is made of are kept in ~/Library/Caches/RS Re-ARMed/songbridge, on Linux
-// ~/.cache/rs-rearmed/songbridge (RS_SONGBRIDGE_CACHE names another folder), which can be deleted at any time.
+// ~/.cache/rs-rearmed/songbridge (RS_SONGBRIDGE_CACHE names another folder), which can be deleted at any time. A
+// package not known there is made whole once to learn them, a quarter of a second or more: the packages a walk finds
+// new are made on as many threads as the processor has (make_paks), as the game waits for the listing either way.
 //
 // The dlc folder is the last folder named "dlc" on a path. It is walked when the game lists a folder in it (again
 // when that was more than sb_rescan_ms ago; a file is read again only when its size or date changed).
@@ -209,9 +211,11 @@ static void settings_read(void) {
   if (sb_feedsong_tones > 4) fprintf(stderr, "[songbridge] feedpaks' tones past Tone_D: Tone_E to Tone_Z\n");
 }
 
-static const char *cache_dir(void) {
+static const char *cache_dir(void) {  // looked up once, whether there is one or not (make_paks' threads only read it)
   static char dir[PATH_MAX];
-  if (!dir[0]) {
+  static int looked;
+  if (!looked) {
+    looked = 1;
     const char *e = getenv("RS_SONGBRIDGE_CACHE");
     if (e && *e) snprintf(dir, sizeof dir, "%s", e);
     else if (!own_path(dir, sizeof dir, 1, "")) dir[0] = 0;
@@ -253,6 +257,60 @@ static void add_key(void *ctx, const char *key) {
   if (!k) return;
   a->keys = k;
   if ((k[a->nkeys] = strdup(key))) a->nkeys++;
+}
+
+static void arch_parse(arch *a);
+
+// --- feedpaks made side by side ----------------------------------------------------------------------------------
+// The packages of a walk not read yet, on a thread for each processor (at most MAKERS_MOST): each is read or made by
+// itself (feedsong.c shares only what is read: the codebooks, the settings), and what this file shares is set up
+// before the threads start (cache_dir, books, verbose). With a library of new ones the game waits minutes at its
+// profile screen: the log counts them every MAKERS_SAY_MS. With the lock held, which the threads don't take.
+#define MAKERS_MOST 16
+#define MAKERS_SAY_MS 10000
+#define MAKERS_STACK (8u << 20)  // a thread's stack as the main thread's (macOS gives another 512 KiB)
+typedef struct {
+  arch **a;
+  int n;
+  _Atomic int next, done, ready;  // ready: those served (one that can't be is read again at the next start)
+  _Atomic uint64_t said;
+} makers;
+
+static void *maker(void *arg) {
+  makers *m = arg;
+  for (int i; (i = atomic_fetch_add(&m->next, 1)) < m->n;) {
+    arch_parse(m->a[i]);
+    if (m->a[i]->valid) atomic_fetch_add(&m->ready, 1);
+    int done = atomic_fetch_add(&m->done, 1) + 1;
+    uint64_t said = atomic_load(&m->said), t = now_ms();  // (in that order: t is never before said)
+    if (done < m->n && t - said >= MAKERS_SAY_MS && atomic_compare_exchange_strong(&m->said, &said, t))
+      fprintf(stderr, "[songbridge] feedpaks: %d of %d read (a new one is made once, and kept for the starts after)\n", done,
+              m->n);
+  }
+  return 0;
+}
+
+static void make_paks(arch **a, int n) {
+  long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+  int want = cpus < 1 ? 1 : cpus > MAKERS_MOST ? MAKERS_MOST : (int)cpus, nt = 0;
+  if (want > n) want = n;
+  uint64_t t0 = now_ms();
+  makers m = {.a = a, .n = n};
+  atomic_store(&m.said, t0);
+  (void)cache_dir(), (void)books(), (void)verbose();  // what the threads read, set up now
+  pthread_t th[MAKERS_MOST];
+  pthread_attr_t at;
+  int attr = want > 1 && !pthread_attr_init(&at);
+  if (attr) pthread_attr_setstacksize(&at, MAKERS_STACK);
+  for (; attr && nt < want - 1; nt++)  // and this thread too
+    if (pthread_create(&th[nt], &at, maker, &m)) break;
+  if (attr) pthread_attr_destroy(&at);
+  maker(&m);
+  for (int i = 0; i < nt; i++) pthread_join(th[i], 0);
+  uint64_t took = now_ms() - t0;
+  if (took >= MAKERS_SAY_MS || verbose())
+    fprintf(stderr, "[songbridge] feedpaks: %d of %d ready in %.1f s, on %d threads\n", atomic_load(&m.ready), n,
+            (double)took / 1000, nt + 1);
 }
 
 static void arch_parse(arch *a) {
@@ -391,6 +449,13 @@ static void scan(root *r) {
   r->a = fl.a, r->n = fl.n, r->shown = 0, r->nshown = 0;
 
   int nforeign = 0, nvalid = 0, ndup = 0, ntaken = 0, npak = 0;
+  // the packages not read yet, side by side
+  arch **paks = calloc((size_t)r->n + 1, sizeof *paks);
+  int npaks = 0;
+  for (int i = 0; paks && i < r->n; i++)
+    if (r->a[i]->pak && r->a[i]->foreign && !r->a[i]->parsed) paks[npaks++] = r->a[i];
+  if (npaks > 1) make_paks(paks, npaks);
+  free(paks);
   // archives before packages: of an archive and a package with one song, the archive is the one shown
   for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < r->n; i++) {

@@ -54,6 +54,9 @@ its audio is repacked into the game's own format without being decoded, its cove
 the song's vocals, and tones the package carries in the game's form are used as they are. Nothing of the song is written to disk; the sizes of
 what a package turns into are kept in `~/Library/Caches/RS Re-ARMed/songbridge` (on Linux `~/.cache/rs-rearmed/songbridge`;
 `RS_SONGBRIDGE_CACHE` names another folder), so that only a package's first start takes a moment. That folder can be deleted at any time.
+A start that finds many new packages makes them on as many threads as the processor has, up to sixteen, while the game
+waits at its profile screen, and the game's log counts them every ten seconds: a library of 2,144 took two minutes on
+a four-core desktop processor of 2014, and the starts after took no time for them.
 
 A 7- or 8-string guitar and a 5- or 6-string bass are served in RS Extended Range's native form (the package's archive
 a native package, `PSXR`, with charts as wide as the instrument), so an edition plays them only with rearmed-mods'
