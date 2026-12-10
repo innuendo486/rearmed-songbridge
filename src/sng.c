@@ -1001,7 +1001,7 @@ static int facts_fill(song *s, sb_sng_facts *f, uint32_t nchanges, int max_tones
     x->arp = t->arp;
     for (int k = 0; k < SB_MAX_STRINGS; k++) x->midi[k] = midi_of(s, t, k);
   }
-  qsort(s->uses, s->nuses, sizeof *s->uses, by_use);
+  if (s->nuses) qsort(s->uses, s->nuses, sizeof *s->uses, by_use);  // (none: no list at all)
   uint32_t keep = 0;
   for (uint32_t i = 0; i < s->nuses; i++)
     if (!keep || by_use(&s->uses[i], &s->uses[keep - 1])) s->uses[keep++] = s->uses[i];
