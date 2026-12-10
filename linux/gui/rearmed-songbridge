@@ -1,0 +1,72 @@
+#!/bin/sh
+# Re-ARMed Song Bridge for Linux: the mod's installer (app.py beside this). It needs Python 3 with GTK 3 (PyGObject),
+# which a Linux desktop has.
+#   rearmed-songbridge              the app
+#   rearmed-songbridge --menu       add it to the desktop's applications menu (--no-menu takes it out)
+#
+# From the AppImage (linux/appimage.sh; APPIMAGE names its file), the menu's entry starts a copy of it kept in the data
+# folder, so the download can be moved or deleted, and an AppImage opened later while the menu has the app becomes
+# that copy: the menu starts the newest one opened. (As Re-ARMed Mods' app does.)
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+entry="$data/applications/rearmed-songbridge.desktop"
+kept="$data/rearmed-songbridge/Re-ARMed_Song_Bridge.AppImage"
+icon="$here/icon.svg"
+
+# The AppImage this is, copied to $kept (unless it is that copy), with the icon where the desktop finds it by name.
+# 1 when this is no AppImage.
+keep() {
+  [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] || return 1
+  mkdir -p "$(dirname "$kept")" "$data/icons/hicolor/scalable/apps"
+  if [ "$(readlink -f "$APPIMAGE")" != "$(readlink -f "$kept" 2>/dev/null)" ]; then
+    cp "$APPIMAGE" "$kept.new" && chmod 755 "$kept.new" && mv -f "$kept.new" "$kept"
+  fi
+  cp "$icon" "$data/icons/hicolor/scalable/apps/rearmed-songbridge.svg"
+}
+
+case "${1:-}" in
+--menu)
+  if keep; then
+    exec_line="\"$kept\"" icon_line=rearmed-songbridge
+  else
+    exec_line="\"$here/rearmed-songbridge\"" icon_line=$icon
+  fi
+  mkdir -p "$(dirname "$entry")"
+  cat > "$entry" <<END
+[Desktop Entry]
+Type=Application
+Name=Re-ARMed Song Bridge
+Comment=Install the Song Bridge mod: RS Re-ARMed plays PC songs and feedpak packages
+Exec=$exec_line
+Icon=$icon_line
+Terminal=false
+Categories=Game;Settings;
+StartupWMClass=rearmed-songbridge
+END
+  echo "added: $entry"
+  exit 0 ;;
+--no-menu)
+  rm -f "$entry" && echo "removed: $entry"
+  if [ -f "$kept" ]; then rm -f "$kept" && echo "removed: $kept"; fi
+  exit 0 ;;
+esac
+
+# An AppImage opened while the menu starts a kept copy: the copy becomes this one
+if [ -f "$entry" ] && [ -f "$kept" ]; then keep; fi
+
+msg=
+if ! command -v python3 >/dev/null 2>&1; then
+  msg="Re-ARMed Song Bridge needs Python 3, which is not on this system. Install it with your distribution's package manager, then start Re-ARMed Song Bridge again."
+elif ! python3 -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0"); from gi.repository import Gdk, Gtk' >/dev/null 2>&1; then
+  msg="Re-ARMed Song Bridge needs GTK 3 for Python (PyGObject), which is not on this system. Install it with your distribution's package manager (python3-gi or python-gobject, with GTK 3), then start Re-ARMed Song Bridge again."
+fi
+if [ -n "$msg" ]; then
+  echo "rearmed-songbridge: $msg" >&2
+  if [ ! -t 2 ]; then
+    if command -v zenity >/dev/null 2>&1; then zenity --error --title "Re-ARMed Song Bridge" --width 480 --text "$msg"
+    elif command -v kdialog >/dev/null 2>&1; then kdialog --title "Re-ARMed Song Bridge" --error "$msg"
+    fi
+  fi
+  exit 127
+fi
+exec python3 "$here/app.py" "$@"
