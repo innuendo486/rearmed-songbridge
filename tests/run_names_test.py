@@ -8,8 +8,9 @@ as a folder with an artist and a title set here; next to it goes an archive made
 but whose song has that artist and title, spelt with other capitals (an accented one too) and punctuation. The
 package is left out, in both editions, beside an archive of the edition's own and one of the other's, in a folder
 below the archive's, when the game's own songs.psarc beside the dlc folder has the song, and beside a song of the
-first Rocksmith's DLC that counts as owned (RS_STEAM_OWNED); it is shown beside an archive of another song, beside
-that DLC song when it isn't owned, and with hide_duplicate_feedpaks = off. Needs the game's codebook library (the
+first Rocksmith's DLC that counts as owned (RS_STEAM_OWNED), and beside an archive of another song by its own name
+(the two would be listed by one name); it is shown beside an archive of another song, beside that DLC song when it
+isn't owned, and with hide_duplicate_feedpaks = off. Needs the game's codebook library (the
 package's audio is made); without it the test is skipped."""
 import argparse, json, os, re, shutil, subprocess, sys, tempfile, zipfile
 
@@ -89,8 +90,9 @@ def main():
         open(off, "w").write("hide_duplicate_feedpaks = off\n")
         n = [0]
 
-        def listing(target, settings, *files, disc=None, sub="", owned=None):
-            """The names the game finds in the dlc folder (or its folder sub) holding files, and the log"""
+        def listing(target, settings, *files, disc=None, sub="", owned=None, stat=None):
+            """The names the game finds in the dlc folder (or its folder sub) holding files, and the log; given stat, a
+            name in the folder, what the game finds there as well (sbtest's stat: served or real, its size)"""
             n[0] += 1
             dlc = os.path.join(tmp, "case%d" % n[0], "dlc")
             os.makedirs(dlc)
@@ -108,7 +110,13 @@ def main():
                                env=env)
             ok(r.returncode == 0, "sbtest %s list: exit %d\n%s" % (target, r.returncode, r.stderr))
             # (the package's own name is listed as it is: the game reads only archives)
-            return sorted(x for x in r.stdout.split() if not x.endswith(".feedpak")), r.stderr
+            got = sorted(x for x in r.stdout.split() if not x.endswith(".feedpak"))
+            if not stat:
+                return got, r.stderr
+            r = subprocess.run([a.sbtest, target, "stat", os.path.join(dlc, sub, stat)], capture_output=True, text=True,
+                               env=env)
+            ok(r.returncode == 0, "sbtest %s stat: exit %d\n%s" % (target, r.returncode, r.stderr))
+            return got, r.stderr, r.stdout.strip()
 
         for target in ("mac-x64", "win-x86"):
             own, other = SFX[target], SFX[OTHER[target]]
@@ -132,6 +140,15 @@ def main():
             ok(got == [], "%s: a song of the game's own (songs.psarc): left out (%s)" % (target, got))
             got, _ = listing(target, on, ("song.feedpak", pak), disc=another)
             ok(got == ["song" + own], "%s: the game's own songs, another: shown (%s)" % (target, got))
+            # by one name: the game lists it once, and it is the archive's (as it is beside the edition's own)
+            _, _, the_arc = listing(target, on, ("song" + other, another), stat="song" + own)
+            _, _, the_pak = listing(target, on, ("song.feedpak", pak), stat="song" + own)
+            ok(the_arc.startswith("served ") and the_pak.startswith("served ") and the_arc != the_pak,
+               "%s: the archive and the package served apart, by sizes of their own (%s, %s)" % (target, the_arc, the_pak))
+            got, log, both = listing(target, on, ("song.feedpak", pak), ("song" + other, another), stat="song" + own)
+            ok(got == ["song" + own] and both == the_arc, "%s: beside the other platform's archive of another song by the "
+               "same name: the archive (%s, %s, the archive's %s)" % (target, got, both, the_arc))
+            ok("1 left out" in log, "%s: the package counted as left out\n%s" % (target, log))
             got, log = listing(target, off, ("song.feedpak", pak), ("same" + own, same))
             ok(got == ["same" + own, "song" + own], "%s: hide_duplicate_feedpaks = off: shown (%s)" % (target, got))
             ok("shown as well" in log, "%s: the log says the setting is off\n%s" % (target, log))

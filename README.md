@@ -77,7 +77,8 @@ manifests give them (whatever the case of Latin letters, the spaces and the punc
 the game's own `songs.psarc` beside it, or in an earlier package. A song of the first Rocksmith's DLC (the RS1
 compatibility pack) counts only when RS Re-ARMed counts that DLC as owned, as the game shows only those. The game's
 log counts the packages left out. `hide_duplicate_feedpaks = off` in the same file (the app's **Hide duplicate
-feedpaks**, on unless turned off) lists them all.
+feedpaks**, on unless turned off) lists them all. A package by the name of an archive in its folder (`x.feedpak` beside
+`x_p.psarc` or `x_m.psarc`) is left out whatever its song, as the two would be listed by one name.
 
 It is experimental: two packages have been played, in both editions. What it does not do yet:
 

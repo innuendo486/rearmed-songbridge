@@ -654,14 +654,15 @@ static void scan(root *r) {
     }
     size_t nown = nkeys;
     if (nown) qsort(keys, nown, sizeof *keys, by_str);
-    nameset seen = {0};
+    nameset seen = {0}, served = {0};  // the songs shown by artist and title; the names they are served by
     int named = 0;
     r->shown = calloc((size_t)nvalid, sizeof *r->shown);
     for (int k = 0; k < 2 * r->n && r->shown && !oom; k++) {
       arch *a = r->a[k % r->n];
       if (a->pak != k / r->n) continue;  // the other platform's archives first, then the packages
       if (!a->foreign || !a->valid || a->virt_failed) continue;
-      if (find_real(r, a->lvpath)) {  // this edition's own archive has the name
+      if (find_real(r, a->lvpath) || ns_has(&served, a->lvpath)) {  // this edition's own archive has the name, or one
+                                                                    // shown before (x_p.psarc's and x.feedpak's is one)
         ntaken++;
         continue;
       }
@@ -712,19 +713,20 @@ static void scan(root *r) {
       for (int k = 0; k < a->nkeys; k++) keys[nkeys++] = a->keys[k];
       if (a->pak && hide_dups)
         for (int j = 0; j < a->nnames; j++) ns_add(&seen, a->names[j]);
+      ns_add(&served, a->lvpath);
       a->shown = 1;
       npak += a->pak;
       r->shown[r->nshown++] = a;
     }
     free(keys);
-    free(seen.s);
+    free(seen.s), free(served.s);
     if (r->nshown) qsort(r->shown, (size_t)r->nshown, sizeof *r->shown, by_lvpath);
   }
   static int said_n = -1, said_dup = -1;
   if (verbose() || r->nshown != said_n || ndup + ntaken != said_dup) {
     char by_name[64] = "";
     if (nnamed) snprintf(by_name, sizeof by_name, ": %d feedpaks by artist and title", nnamed);
-    fprintf(stderr, "[songbridge] %s: %d %s archives and feedpaks of %d served as %s (%d feedpaks); %d left out (the song is there already%s), %d not served\n",
+    fprintf(stderr, "[songbridge] %s: %d %s archives and feedpaks of %d served as %s (%d feedpaks); %d left out (the song or its name is there already%s), %d not served\n",
             r->path, r->nshown, sfx[!own], nforeign, sfx[own], npak, ndup + ntaken, by_name, nforeign - nvalid);
     said_n = r->nshown, said_dup = ndup + ntaken;
   }
