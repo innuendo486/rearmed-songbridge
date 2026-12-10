@@ -476,6 +476,11 @@ static int entry_read(void *ctx, uint32_t i, void *buf, uint64_t n, int64_t off)
 // --- the song ----------------------------------------------------------------------------------------------------
 const char *sb_feedsong_key(const sb_feedsong *s) { return s->lkey; }
 const char *sb_feedsong_note(const sb_feedsong *s) { return s->note; }
+const char *sb_feedsong_hsan(const sb_feedsong *s, size_t *n) {
+  for (uint32_t i = 0; i < s->n; i++)  // (a kept entry's bytes stay until the song is freed)
+    if ((s->e[i].tag & TAG_KIND) == SB_E_HSAN && s->e[i].kept && s->e[i].data) return *n = (size_t)s->e[i].len, (const char *)s->e[i].data;
+  return 0;
+}
 int64_t sb_feedsong_size(const sb_feedsong *s) { return sb_varc_size(s->arc); }
 int64_t sb_feedsong_read(sb_feedsong *s, void *buf, uint64_t n, int64_t off) { return sb_varc_read(s->arc, buf, n, off); }
 

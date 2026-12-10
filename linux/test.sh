@@ -3,9 +3,9 @@
 # repository's own tests that run there. linux/container-build.sh --test runs it in the build's container.
 #   linux/test.sh
 # RS_REARMED: the rs-rearmed checkout (default ~/src/rs-rearmed), whose tools/ read archives. What needs what is not
-# here is skipped, with a line that says so: --test (the offline converter, SB_CONVERTER), --test-feed (feedpaks,
-# SB_PAKS: a folder of them), the sound's tests without sox and vgmstream-cli, and the parts of the others that need
-# the game's codebook library (rearmed-mods' stems helper keeps a copy) or sample archives.
+# here is skipped, with a line that says so: --test (the offline converter, SB_CONVERTER), --test-feed and
+# --test-names (feedpaks, SB_PAKS: a folder of them), the sound's tests without sox and vgmstream-cli, and the parts
+# of the others that need the game's codebook library (rearmed-mods' stems helper keeps a copy) or sample archives.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 export RS_REARMED=${RS_REARMED:-$HOME/src/rs-rearmed}
@@ -47,6 +47,13 @@ if [ -n "${SB_PAKS:-}" ]; then
   set --
   for p in "$SB_PAKS"/*.feedpak; do set -- "$@" --pak "$p"; done
   ./build.sh --test-feed "$@"
+else
+  echo "skipped: no feedpaks (SB_PAKS names a folder of them)"
+fi
+echo "== ./build.sh --test-names"
+if [ -n "${SB_PAKS:-}" ]; then
+  set -- "$SB_PAKS"/*.feedpak
+  ./build.sh --test-names --pak "$1"
 else
   echo "skipped: no feedpaks (SB_PAKS names a folder of them)"
 fi

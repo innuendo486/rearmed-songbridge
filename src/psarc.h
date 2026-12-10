@@ -4,6 +4,7 @@
 #ifndef SB_PSARC_H
 #define SB_PSARC_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 enum { SB_MAC = 0, SB_PC = 1 };
@@ -17,6 +18,9 @@ sb_arc *sb_parse(int fd, int64_t size);
 void sb_arc_free(sb_arc *a);
 // The archive's song keys (the names of its gamexblocks/*.xblock, lower case): calls f for each
 void sb_arc_keys(const sb_arc *a, void (*f)(void *ctx, const char *key), void *ctx);
+// The content of each entry whose name ends with sfx (".hsan": the song list manifest), read from fd: calls f with it,
+// n bytes and a 0 after them, which f does not keep. An entry that cannot be read is passed over.
+void sb_arc_each(const sb_arc *a, int fd, const char *sfx, void (*f)(void *ctx, const char *data, size_t n), void *ctx);
 
 // The archive for platform `to`, or 0 (an entry that cannot be read). a must outlive it; fd is not kept.
 sb_virt *sb_virt_build(const sb_arc *a, int fd, int to);

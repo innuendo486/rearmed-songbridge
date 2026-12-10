@@ -46,6 +46,13 @@ struct ContentView: View {
                 }
             }
             if installer.state != .noRearmed {
+                Toggle(isOn: Binding(get: { installer.hideDuplicates }, set: { installer.setHideDuplicates($0) })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Hide duplicate feedpaks")
+                        Text("A feedpak is left out when the game already has a song with the same artist and title.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Toggle(isOn: Binding(get: { installer.extendedTones }, set: { installer.setExtendedTones($0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Feedpak tones past four (Tone_E to Tone_Z)")

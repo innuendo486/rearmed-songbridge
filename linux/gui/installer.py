@@ -70,8 +70,8 @@ def is_newer(version, other):
     return a > b
 
 
-def setting(name, text):
-    """A "name = value" line's value is on (on, 1, true, yes), as the mod reads it"""
+def setting(name, text, default=False):
+    """A "name = value" line's value is on (on, 1, true, yes), as the mod reads it; default without the line"""
     for line in text.splitlines():
         if "=" not in line:
             continue
@@ -80,7 +80,7 @@ def setting(name, text):
             continue
         words = re.split(r"[ \t#;]+", value.strip())
         return (words[0].lower() if words else "") in ("on", "1", "true", "yes")
-    return False
+    return default
 
 
 def with_setting(name, value, text):
@@ -120,6 +120,7 @@ class Installer:
         self.version = None  # the state's version
         self.message = None
         self.extended_tones = False
+        self.hide_duplicates = True
 
     @property
     def bundled_version(self):
@@ -153,7 +154,9 @@ class Installer:
 
     def refresh(self):
         self.message = None
-        self.extended_tones = setting("extended_tones", self._settings_text())
+        text = self._settings_text()
+        self.extended_tones = setting("extended_tones", text)
+        self.hide_duplicates = setting("hide_duplicate_feedpaks", text, True)
         self.version = None
         if not self.found:
             self.state = NO_REARMED
@@ -212,15 +215,26 @@ class Installer:
         self.refresh()
         self.message = result
 
-    def set_extended_tones(self, on):
-        text = with_setting("extended_tones", "on" if on else "off", self._settings_text())
+    def _save_setting(self, name, on):
+        """The setting written into the file, its other lines kept: True, or False with the message why not"""
+        text = with_setting(name, "on" if on else "off", self._settings_text())
         try:
             os.makedirs(self.home, exist_ok=True)
             temp = self.settings_path + ".new"
             with open(temp, "w", encoding="utf-8") as f:
                 f.write(text)
             os.replace(temp, self.settings_path)
-            self.extended_tones = on
             self.message = "RS Re-ARMed uses this from its next start."
+            return True
         except OSError as e:
             self.message = "The setting could not be saved: %s" % (e.strerror or e)
+            return False
+
+    def set_extended_tones(self, on):
+        if self._save_setting("extended_tones", on):
+            self.extended_tones = on
+
+    def set_hide_duplicates(self, on):
+        """hide_duplicate_feedpaks: a feedpak whose song an archive has, by artist and title, is left out (the default)"""
+        if self._save_setting("hide_duplicate_feedpaks", on):
+            self.hide_duplicates = on

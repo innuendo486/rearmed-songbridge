@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Re-ARMed Song Bridge for Linux: the installer app, as the Mac's (app/Sources/SongBridgeApp/SongBridgeApp.swift).
 
-One window: puts the mod into RS Re-ARMed's mods folder, brings it up to date, takes it out again, and sets the one
-setting it has. What it does is in installer.py beside it, which needs no window.
+One window: puts the mod into RS Re-ARMed's mods folder, brings it up to date, takes it out again, and sets the
+settings it has. What it does is in installer.py beside it, which needs no window.
 
     python3 linux/gui/app.py [--home DIR]
 
@@ -76,16 +76,14 @@ class Window(Gtk.ApplicationWindow):
         status.pack_start(texts, True, True, 0)
         box.pack_start(status, False, False, 0)
 
-        self.tones_row = Gtk.Box(spacing=10)
-        self.tones = Gtk.CheckButton()
-        self.tones.set_valign(Gtk.Align.START)
-        self.tones_handler = self.tones.connect("toggled", self.on_tones)
-        self.tones_row.pack_start(self.tones, False, False, 0)
-        tone_texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        tone_texts.pack_start(label("Feedpak tones past four (Tone_E to Tone_Z)"), False, False, 0)
-        tone_texts.pack_start(label("Needs rearmed-mods' Seven-String Guitar; without it those tone changes are left "
-                                    "out, as when this is off.", "caption"), False, False, 0)
-        self.tones_row.pack_start(tone_texts, True, True, 0)
+        self.dups_row, self.dups, self.dups_handler = self.setting_row(
+            "Hide duplicate feedpaks",
+            "A feedpak is left out when the game already has a song with the same artist and title.", self.on_dups)
+        box.pack_start(self.dups_row, False, False, 0)
+        self.tones_row, self.tones, self.tones_handler = self.setting_row(
+            "Feedpak tones past four (Tone_E to Tone_Z)",
+            "Needs rearmed-mods' Seven-String Guitar; without it those tone changes are left out, as when this is off.",
+            self.on_tones)
         box.pack_start(self.tones_row, False, False, 0)
 
         self.message = label("")
@@ -114,12 +112,29 @@ class Window(Gtk.ApplicationWindow):
         self.show_all()
         self.show_state()  # (hides what doesn't apply, after show_all)
 
+    def setting_row(self, title, caption, on_toggled):
+        """A setting's check box with its title and caption: (row, check box, its handler)"""
+        row = Gtk.Box(spacing=10)
+        check = Gtk.CheckButton()
+        check.set_valign(Gtk.Align.START)
+        handler = check.connect("toggled", on_toggled)
+        row.pack_start(check, False, False, 0)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        texts.pack_start(label(title), False, False, 0)
+        texts.pack_start(label(caption, "caption"), False, False, 0)
+        row.pack_start(texts, True, True, 0)
+        return row, check, handler
+
     def act(self, what):
         what()
         self.show_state()
 
     def on_tones(self, button):
         self.inst.set_extended_tones(button.get_active())
+        self.show_state(refresh=False)
+
+    def on_dups(self, button):
+        self.inst.set_hide_duplicates(button.get_active())
         self.show_state(refresh=False)
 
     def on_songs(self, _button):
@@ -159,9 +174,11 @@ class Window(Gtk.ApplicationWindow):
         for c in ("good-icon", "action-icon", "warning-icon"):
             ctx.remove_class(c)
         ctx.add_class(kind)
-        self.tones_row.set_visible(s != inst.NO_REARMED)
-        with self.tones.handler_block(self.tones_handler):
-            self.tones.set_active(i.extended_tones)
+        for row, check, handler, on in ((self.dups_row, self.dups, self.dups_handler, i.hide_duplicates),
+                                        (self.tones_row, self.tones, self.tones_handler, i.extended_tones)):
+            row.set_visible(s != inst.NO_REARMED)
+            with check.handler_block(handler):
+                check.set_active(on)
         self.message.set_text(i.message or "")
         self.message.set_visible(bool(i.message))
         label_ = {inst.NOT_INSTALLED: "Install", inst.UPDATE_AVAILABLE: "Update"}.get(s)

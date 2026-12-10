@@ -21,6 +21,9 @@ final class Installer: ObservableObject {
     // songbridge.ini's extended_tones: a feedpak arrangement's tone changes past Tone_D (Tone_E to Tone_Z), which
     // rearmed-mods' Seven-String Guitar plays. The mod reads the file when the game starts.
     @Published private(set) var extendedTones = false
+    // songbridge.ini's hide_duplicate_feedpaks (on without the line): a feedpak whose song an archive has, by artist and
+    // title, is left out
+    @Published private(set) var hideDuplicates = true
 
     static let fileName = "songbridge.dylib"
     private static let versionMarker = Data("songbridge-version:".utf8)
@@ -67,7 +70,9 @@ final class Installer: ObservableObject {
         message = nil
         let fm = FileManager.default
         editionNames = editions.map(\.name)
-        extendedTones = Self.setting("extended_tones", in: (try? String(contentsOf: settingsURL, encoding: .utf8)) ?? "")
+        let settings = (try? String(contentsOf: settingsURL, encoding: .utf8)) ?? ""
+        extendedTones = Self.setting("extended_tones", in: settings)
+        hideDuplicates = Self.setting("hide_duplicate_feedpaks", in: settings, default: true)
         guard !editions.isEmpty else { state = .noRearmed; return }
         guard let bundled, let bundledVersion else { state = .noBundledLibrary; return }
         let installed = editions.map { installedURL($0.folder) }.filter { fm.fileExists(atPath: $0.path) }
@@ -133,26 +138,37 @@ final class Installer: ObservableObject {
     }
 
     func setExtendedTones(_ on: Bool) {
+        if saveSetting("extended_tones", on) { extendedTones = on }
+    }
+
+    func setHideDuplicates(_ on: Bool) {
+        if saveSetting("hide_duplicate_feedpaks", on) { hideDuplicates = on }
+    }
+
+    // The setting written into the file, its other lines kept: true, or false with the message why not
+    private func saveSetting(_ name: String, _ on: Bool) -> Bool {
         let old = (try? String(contentsOf: settingsURL, encoding: .utf8)) ?? ""
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            try Self.setting("extended_tones", on ? "on" : "off", in: old).write(to: settingsURL, atomically: true, encoding: .utf8)
-            extendedTones = on
+            try Self.setting(name, on ? "on" : "off", in: old).write(to: settingsURL, atomically: true, encoding: .utf8)
             message = "RS Re-ARMed uses this from its next start."
+            return true
         } catch {
             message = "The setting could not be saved: \(error.localizedDescription)"
+            return false
         }
     }
 
-    // A "name = value" line's value is on (on, 1, true, yes), as the mod reads it
-    nonisolated static func setting(_ name: String, in text: String) -> Bool {
+    // A "name = value" line's value is on (on, 1, true, yes), as the mod reads it; `default` without the line
+    nonisolated static func setting(_ name: String, in text: String, default otherwise: Bool = false) -> Bool {
         for line in text.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=", maxSplits: 1)
+            // (an empty value is a value, as the mod reads it: off)
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == name else { continue }
             let value = parts[1].split(whereSeparator: { " \t#;".contains($0) }).first.map { $0.lowercased() } ?? ""
             return ["on", "1", "true", "yes"].contains(value)
         }
-        return false
+        return otherwise
     }
 
     // text with the setting's line set to value (added when there is none), the other lines as they are

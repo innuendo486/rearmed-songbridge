@@ -8,7 +8,9 @@
 //
 // A feedpak (x.feedpak, a zip file or a folder: feedsong.h) there is listed as x with this edition's suffix and served
 // as the song archive made of it, under the same rules: its song is shown once, and an archive wins over a package.
-// The sizes of what it is made of are kept in ~/Library/Caches/RS Re-ARMed/songbridge, on Linux
+// A package is also left out when the game has its song by artist and title already, in an archive shown, its own
+// songs.psarc or an earlier package (a package converted from an archive has a key of its own), unless the settings
+// say hide_duplicate_feedpaks = off. The sizes of what it is made of are kept in ~/Library/Caches/RS Re-ARMed/songbridge, on Linux
 // ~/.cache/rs-rearmed/songbridge (RS_SONGBRIDGE_CACHE names another folder), which can be deleted at any time. A
 // package not known there is made whole once to learn them, a quarter of a second or more: the packages a walk finds
 // new are made on as many threads as the processor has (make_paks), as the game waits for the listing either way.
@@ -31,6 +33,7 @@
 #include "feedsong.h"
 #include "sng.h"
 #include "psarc.h"
+#include "yyjson.h"
 #ifdef SB_TEST  // tests/sbtest.c starts it, for either edition
 #include "rc_file.h"
 #else
@@ -60,6 +63,8 @@ typedef struct arch {
   sb_feedsong *song;  // a feedpak's archive
   char **keys;
   int nkeys;
+  char **names;  // its songs by artist and title (song_name), once read (named)
+  int nnames, named;
 } arch;
 
 typedef struct {
@@ -68,6 +73,7 @@ typedef struct {
   arch **shown;  // by lvpath
   int n, nshown, scanned;
   uint64_t at;
+  arch *disc;  // the game's own songs (songs.psarc beside the folder), once its songs are wanted by artist and title
 } root;
 
 typedef struct {
@@ -186,6 +192,11 @@ static const sb_books *books(void) {
 //   extended_tones = on    a feedpak's arrangement changes to more tones than four: Tone_E to Tone_Z, which
 //                          rearmed-mods' Seven-String Guitar plays (else, as without the setting, those changes are
 //                          left out)
+//   hide_duplicate_feedpaks = off
+//                          a feedpak whose song an archive has by artist and title is shown as well (else, as without
+//                          the setting, only the archive is)
+static int hide_dups = 1;
+
 static int setting_on(const char *v) {
   return !strcasecmp(v, "on") || !strcasecmp(v, "1") || !strcasecmp(v, "true") || !strcasecmp(v, "yes");
 }
@@ -206,9 +217,11 @@ static void settings_read(void) {
     while (*v == ' ' || *v == '\t') v++;
     v[strcspn(v, " \t\r\n#;")] = 0;
     if (!strcasecmp(k, "extended_tones")) sb_feedsong_tones = setting_on(v) ? SB_SNG_MAX_TONES : 4;
+    else if (!strcasecmp(k, "hide_duplicate_feedpaks")) hide_dups = setting_on(v);
   }
   fclose(f);
   if (sb_feedsong_tones > 4) fprintf(stderr, "[songbridge] feedpaks' tones past Tone_D: Tone_E to Tone_Z\n");
+  if (!hide_dups) fprintf(stderr, "[songbridge] feedpaks of songs an archive has (by artist and title): shown as well\n");
 }
 
 static const char *cache_dir(void) {  // looked up once, whether there is one or not (make_paks' threads only read it)
@@ -242,7 +255,8 @@ static void arch_free(arch *a) {
   sb_virt_free(a->virt);
   sb_arc_free(a->arc);
   for (int i = 0; i < a->nkeys; i++) free(a->keys[i]);
-  free(a->keys), free(a->real), free(a->lreal), free(a->lvpath), free(a->vname);
+  for (int i = 0; i < a->nnames; i++) free(a->names[i]);
+  free(a->keys), free(a->names), free(a->real), free(a->lreal), free(a->lvpath), free(a->vname);
   free(a);
 }
 // Out of the table: freed with its last open file
@@ -257,6 +271,156 @@ static void add_key(void *ctx, const char *key) {
   if (!k) return;
   a->keys = k;
   if ((k[a->nkeys] = strdup(key))) a->nkeys++;
+}
+
+// --- a song by artist and title ----------------------------------------------------------------------------------
+// A feedpak converted from an archive has a song key of its own (from the artist and the title), so the two are one
+// song by their artist and title alone: those of the song list manifest (.hsan) each has, the package's as its
+// archive gives them to the game.
+
+// The artist and the title as one name that case, spaces and punctuation don't part: their letters and digits, in
+// lower case (A to Z, and the UTF-8 of À to Þ; any other byte past ASCII as it is), "\x1f" between them (malloc'd); 0
+// when either has none
+static char *song_name(const char *artist, const char *title) {
+  if (!artist || !title) return 0;
+  char *s = malloc(strlen(artist) + strlen(title) + 2), *o = s;
+  for (int k = 0; s && k < 2; k++) {
+    const char *start = o;
+    for (const unsigned char *p = (const unsigned char *)(k ? title : artist); *p; p++)
+      if (p[0] == 0xc3 && p[1] >= 0x80 && p[1] <= 0x9e && p[1] != 0x97)  // (0xc3 0x97 is ×)
+        *o++ = (char)p[0], *o++ = (char)(p[1] + 0x20), p++;
+      else if (*p >= 0x80 || (*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z')) *o++ = (char)*p;
+      else if (*p >= 'A' && *p <= 'Z') *o++ = (char)(*p + 32);
+    if (o == start) {
+      free(s);
+      return 0;
+    }
+    *o++ = k ? 0 : 0x1f;
+  }
+  return s;
+}
+
+// A song of the first Rocksmith's DLC (the RS1 compatibility pack's: DLCRS1Key) is one the game shows only when that
+// DLC counts as owned, as it asks Steam for each: in RS Re-ARMed, its WIN32 AppID in RS_STEAM_OWNED, or "all" there.
+// 1 for one it shows, or any other song.
+static int rs1_owned(yyjson_val *at) {
+  yyjson_val *key = yyjson_obj_get(at, "DLCRS1Key");
+  if (!yyjson_is_arr(key) || !yyjson_arr_size(key)) return 1;
+  yyjson_val *id = yyjson_obj_get(yyjson_arr_get_first(key), "WIN32");
+  int64_t want = yyjson_is_int(id) ? yyjson_get_sint(id) : yyjson_is_str(id) ? atoll(yyjson_get_str(id)) : 0;
+  const char *owned = getenv("RS_STEAM_OWNED");
+  if (want <= 0 || !owned) return 0;
+  if (!strcmp(owned, "all")) return 1;
+  for (const char *p = owned; *p;) {  // (AppIDs with anything between them, as the Steam layer reads them)
+    char *end;
+    unsigned long long v = strtoull(p, &end, 10);
+    if (end == p) {
+      p++;
+      continue;
+    }
+    if ((int64_t)v == want) return 1;
+    p = end;
+  }
+  return 0;
+}
+
+// Each song a song list manifest names (its entries' ArtistName and SongName) that the game shows, once, into a's names
+static void add_names(void *ctx, const char *json, size_t n) {
+  arch *a = ctx;
+  yyjson_doc *d = yyjson_read(json, n, 0);
+  yyjson_val *entries = yyjson_obj_get(yyjson_doc_get_root(d), "Entries"), *k, *v;
+  size_t i, max;
+  if (yyjson_is_obj(entries))
+    yyjson_obj_foreach(entries, i, max, k, v) {
+      yyjson_val *at = yyjson_obj_get(v, "Attributes");
+      if (!rs1_owned(at)) continue;
+      char *s = song_name(yyjson_get_str(yyjson_obj_get(at, "ArtistName")), yyjson_get_str(yyjson_obj_get(at, "SongName")));
+      int have = !s;
+      for (int j = 0; j < a->nnames && !have; j++) have = !strcmp(a->names[j], s);
+      char **g = have ? 0 : realloc(a->names, (size_t)(a->nnames + 1) * sizeof *g);
+      if (g) a->names = g, g[a->nnames++] = s;
+      else free(s);
+    }
+  yyjson_doc_free(d);
+}
+
+// a's songs by artist and title, read once: a package's from its archive (kept with the sizes), an archive's from
+// the file
+static void arch_names(arch *a) {
+  if (a->named) return;
+  a->named = 1;
+  if (a->pak) {
+    size_t n = 0;
+    const char *h = a->song ? sb_feedsong_hsan(a->song, &n) : 0;
+    if (h) add_names(a, h, n);
+    return;
+  }
+  int fd = open(a->real, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  sb_arc *arc = a->arc ? a->arc : sb_parse(fd, a->size);
+  if (arc) sb_arc_each(arc, fd, ".hsan", add_names, a);
+  if (arc != a->arc) sb_arc_free(arc);
+  close(fd);
+}
+
+// The game's own songs, by artist and title: songs.psarc in the folder the dlc folder is in (read again when it
+// changed; *fresh then 1), or 0 where there is none
+static arch *disc_of(root *r, int *fresh) {
+  char path[PATH_MAX];
+  const char *slash = strrchr(r->path, '/');
+  struct stat st;
+  if (!slash || snprintf(path, sizeof path, "%.*s/songs.psarc", (int)(slash - r->path), r->path) >= (int)sizeof path ||
+      stat(path, &st) || !S_ISREG(st.st_mode))
+    return 0;
+  arch *d = r->disc;
+  if (d && (d->size != st.st_size || d->mtime != st.st_mtimespec.tv_sec)) arch_free(d), d = r->disc = 0;
+  if (!d && (d = calloc(1, sizeof *d))) {
+    if (!(d->real = strdup(path))) {
+      free(d);
+      return 0;
+    }
+    d->size = st.st_size, d->mtime = st.st_mtimespec.tv_sec;
+    arch_names(d);
+    r->disc = d;
+    *fresh = 1;
+  }
+  return d;
+}
+
+// A set of names, by hash (the strings are the archives': the set only points at them)
+typedef struct {
+  const char **s;
+  size_t cap, n;
+} nameset;
+
+static size_t name_hash(const char *s) {
+  uint64_t h = 1469598103934665603ull;
+  for (; *s; s++) h = (h ^ (uint8_t)*s) * 1099511628211ull;
+  return (size_t)h;
+}
+static int ns_has(const nameset *t, const char *s) {
+  for (size_t i = t->cap ? name_hash(s) & (t->cap - 1) : 0; t->cap && t->s[i]; i = (i + 1) & (t->cap - 1))
+    if (!strcmp(t->s[i], s)) return 1;
+  return 0;
+}
+static void ns_add(nameset *t, const char *s) {  // (out of memory: not added)
+  if (ns_has(t, s)) return;
+  if (2 * (t->n + 1) > t->cap) {
+    size_t cap = t->cap ? 2 * t->cap : 1024;
+    const char **g = calloc(cap, sizeof *g);
+    if (!g) return;
+    for (size_t j = 0; j < t->cap; j++)
+      if (t->s[j]) {
+        size_t i = name_hash(t->s[j]) & (cap - 1);
+        while (g[i]) i = (i + 1) & (cap - 1);
+        g[i] = t->s[j];
+      }
+    free(t->s);
+    t->s = g, t->cap = cap;
+  }
+  size_t i = name_hash(s) & (t->cap - 1);
+  while (t->s[i]) i = (i + 1) & (t->cap - 1);
+  t->s[i] = s, t->n++;
 }
 
 static void arch_parse(arch *a);
@@ -448,7 +612,7 @@ static void scan(root *r) {
   free(r->shown);
   r->a = fl.a, r->n = fl.n, r->shown = 0, r->nshown = 0;
 
-  int nforeign = 0, nvalid = 0, ndup = 0, ntaken = 0, npak = 0;
+  int nforeign = 0, nvalid = 0, ndup = 0, ntaken = 0, npak = 0, nnamed = 0;
   // the packages not read yet, side by side
   arch **paks = calloc((size_t)r->n + 1, sizeof *paks);
   int npaks = 0;
@@ -490,6 +654,8 @@ static void scan(root *r) {
     }
     size_t nown = nkeys;
     if (nown) qsort(keys, nown, sizeof *keys, by_str);
+    nameset seen = {0};
+    int named = 0;
     r->shown = calloc((size_t)nvalid, sizeof *r->shown);
     for (int k = 0; k < 2 * r->n && r->shown && !oom; k++) {
       arch *a = r->a[k % r->n];
@@ -508,6 +674,34 @@ static void scan(root *r) {
         ndup++;
         continue;
       }
+      if (a->pak && hide_dups) {  // and a package whose song an archive shown has by artist and title
+        if (!named) {  // the archives' songs, and the game's own, read when the first package comes (every archive's
+                       // place is known by then)
+          named = 1;
+          uint64_t t0 = now_ms();
+          int nread = 0;
+          arch *disc = disc_of(r, &nread);
+          for (int j = 0; disc && j < disc->nnames; j++) ns_add(&seen, disc->names[j]);
+          for (int i = 0; i < r->n; i++) {
+            arch *b = r->a[i];
+            if (b->pak || !b->valid || (b->foreign && !b->shown)) continue;
+            nread += !b->named;
+            arch_names(b);
+            for (int j = 0; j < b->nnames; j++) ns_add(&seen, b->names[j]);
+          }
+          uint64_t took = now_ms() - t0;
+          if (took >= 1000 || verbose())
+            fprintf(stderr, "[songbridge] the songs of %d archives read by artist and title in %.1f s (the game's own: %d)\n",
+                    nread, (double)took / 1000, disc ? disc->nnames : 0);
+        }
+        arch_names(a);
+        int same = 0;
+        for (int j = 0; j < a->nnames && !same; j++) same = ns_has(&seen, a->names[j]);
+        if (same) {
+          ndup++, nnamed++;
+          continue;
+        }
+      }
       if (!arch_ready(a)) arch_build(a);
       if (!arch_ready(a)) continue;
       if (nkeys + (size_t)a->nkeys > cap) {
@@ -516,17 +710,22 @@ static void scan(root *r) {
         keys = g;
       }
       for (int k = 0; k < a->nkeys; k++) keys[nkeys++] = a->keys[k];
+      if (a->pak && hide_dups)
+        for (int j = 0; j < a->nnames; j++) ns_add(&seen, a->names[j]);
       a->shown = 1;
       npak += a->pak;
       r->shown[r->nshown++] = a;
     }
     free(keys);
+    free(seen.s);
     if (r->nshown) qsort(r->shown, (size_t)r->nshown, sizeof *r->shown, by_lvpath);
   }
   static int said_n = -1, said_dup = -1;
   if (verbose() || r->nshown != said_n || ndup + ntaken != said_dup) {
-    fprintf(stderr, "[songbridge] %s: %d %s archives and feedpaks of %d served as %s (%d feedpaks); %d left out (the song is there already), %d not served\n",
-            r->path, r->nshown, sfx[!own], nforeign, sfx[own], npak, ndup + ntaken, nforeign - nvalid);
+    char by_name[64] = "";
+    if (nnamed) snprintf(by_name, sizeof by_name, ": %d feedpaks by artist and title", nnamed);
+    fprintf(stderr, "[songbridge] %s: %d %s archives and feedpaks of %d served as %s (%d feedpaks); %d left out (the song is there already%s), %d not served\n",
+            r->path, r->nshown, sfx[!own], nforeign, sfx[own], npak, ndup + ntaken, by_name, nforeign - nvalid);
     said_n = r->nshown, said_dup = ndup + ntaken;
   }
   r->scanned = 1;

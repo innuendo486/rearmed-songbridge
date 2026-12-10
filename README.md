@@ -71,6 +71,14 @@ another file) they are written as Tone_E to Tone_Z, up to 26 in all. Only
 rearmed-mods' Seven-String Guitar (on RS Re-ARMed 1.22.0 or later) plays those; without it the changes are left out
 as before. The setting is read when the game starts.
 
+A package converted from an archive is the same song with a song key of its own, which the game would list twice. A
+package is therefore left out when the game already has a song with the same artist and title, as the song list
+manifests give them (whatever the case of Latin letters, the spaces and the punctuation): in an archive in `dlc`, in
+the game's own `songs.psarc` beside it, or in an earlier package. A song of the first Rocksmith's DLC (the RS1
+compatibility pack) counts only when RS Re-ARMed counts that DLC as owned, as the game shows only those. The game's
+log counts the packages left out. `hide_duplicate_feedpaks = off` in the same file (the app's **Hide duplicate
+feedpaks**, on unless turned off) lists them all.
+
 It is experimental: two packages have been played, in both editions. What it does not do yet:
 
 - **More than one lyric track.** The package's primary lyrics are the song's; translations and transliterations are
@@ -86,7 +94,6 @@ It is experimental: two packages have been played, in both editions. What it doe
 - **Tones made outside the game.** Without a tone in the game's own form an arrangement gets a plain default tone.
 - **Phrase names.** The package format has none, so every phrase counts as its own: the game's difficulty for one
   chorus does not carry to the next.
-- **A song that is also there as an archive** is shown twice: nothing says the two are one song.
 - **Two songs whose audio gets the same number** (it is made from the song's name; unlikely, not checked).
 
 What was left out of a package, or put right in it, is said in the game's log (`[songbridge]`). An empty file named
@@ -131,7 +138,8 @@ there), and packages made from a sample: a 7- and an 8-string lead, a 5- and a 6
 7-string one, with the sample itself as the stock control.
 The parts a feedpak's archive is made of have tests of their own: `--test-pak`, `--test-varc`, `--test-wem`,
 `--test-cache`, `--test-feed` (`--pak FILE` for each package to try, the zip or the folder form; the first zip is also
-made into a package of extended instruments and the manifest's own tones), and `tests/build_*_test.sh` for the song
+made into a package of extended instruments and the manifest's own tones), `--test-names --pak FILE` (a package left
+out beside a song with its artist and title, in both editions), and `tests/build_*_test.sh` for the song
 file writer, the manifests, the sound banks and the album art. Where rearmed-mods is checked out (`RS_MODS`, default
 `~/src/rearmed-mods`), the native charts and manifests written are also read by its own reader of the format. Some need the game's codebook library, which the game
 gives at run time and rearmed-mods' stems helper keeps a copy of; without it they say so and skip.
