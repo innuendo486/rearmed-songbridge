@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
       size_t len = k % 3 ? n : (size_t)(rnd(&s) % (n + 1));
       char *b = malloc(len + 1);
       memcpy(b, in, len);
-      for (int j = 0; len && j < 1 + k % 7; j++) b[rnd(&s) % len] = (char)(k % 2 ? rnd(&s) : "[]{}\",:0-+ "[rnd(&s) % 12]);
+      for (int j = 0; len && j < 1 + k % 7; j++) b[rnd(&s) % len] = (k % 2 ? (char)rnd(&s) : "[]{}\",:0-+ "[rnd(&s) % 12]);
       uint8_t *out = sb_vocals_payload(b, len, &on, &count, err, sizeof err);
       made += out != 0;
       free(out), free(b);

@@ -14,6 +14,11 @@ tests/run_bank_test.py BANKTEST --tools DIR [--samples DIR]... [--banks DIR]... 
 4. Damaged .wem files and odd bank inputs: none may crash (the sanitizers are on in banktest)."""
 import argparse, array, collections, os, random, shutil, struct, subprocess, sys, tempfile, wave
 
+# rearmed-mods' stems helper keeps a copy of the game's codebook library: in the Mac's caches, on Linux in
+# $XDG_CACHE_HOME/rs-rearmed/stems (else ~/.cache)
+CODEBOOKS = os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin") if sys.platform == "darwin" else \
+    os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "rs-rearmed", "stems", "codebooks.bin")
+
 checks = 0
 PREFETCH = 51200
 MIXER = bytes.fromhex("4474c726000029fcf09b0000000000000000000101" + "00" * 25 + "01000000")
@@ -217,7 +222,7 @@ def main():
     ap.add_argument("--tools", required=True)
     ap.add_argument("--samples", action="append", default=[])
     ap.add_argument("--banks", action="append", default=[])
-    ap.add_argument("--codebooks", default=os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin"))
+    ap.add_argument("--codebooks", default=CODEBOOKS)
     a = ap.parse_args()
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)

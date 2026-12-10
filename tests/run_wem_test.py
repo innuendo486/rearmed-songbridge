@@ -8,6 +8,11 @@ goes the same way. Needs sox, vgmstream-cli and the game's codebook library (def
 helper writes); without the library the test is skipped."""
 import argparse, array, os, shutil, subprocess, sys, tempfile, wave
 
+# rearmed-mods' stems helper keeps a copy of the game's codebook library: in the Mac's caches, on Linux in
+# $XDG_CACHE_HOME/rs-rearmed/stems (else ~/.cache)
+CODEBOOKS = os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin") if sys.platform == "darwin" else \
+    os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "rs-rearmed", "stems", "codebooks.bin")
+
 checks = 0
 
 
@@ -26,7 +31,7 @@ def samples(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("wemtest")
-    ap.add_argument("--codebooks", default=os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin"))
+    ap.add_argument("--codebooks", default=CODEBOOKS)
     ap.add_argument("--oggs")
     a = ap.parse_args()
     if not os.path.exists(a.codebooks):
