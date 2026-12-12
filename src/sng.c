@@ -698,7 +698,7 @@ static int level_build(song *s, uint32_t level, buf *b) {
         put32(rec + 4 * n->s, m);
         rec[CN_SLIDE(w) + n->s] = (uint8_t)n->sl, rec[CN_UNPITCHED(w) + n->s] = (uint8_t)n->slu;
         if (n->flags & SB_N_VIBRATO) rec[CN_VIBRATO(w) + 2 * n->s] = 80;
-        does |= m & ~(uint32_t)M_OPEN;  // an open string is the template's to say
+        does |= m;  // an open string too: without the record, RS2014 draws a chord's open strings as tall posts
         linked[n->s] = n->flags & SB_N_LINK ? (int32_t)i : -1;
         open |= n->f == 0;
         // a power chord: every note the root, its fifth or its octave, by the strings' pitches
