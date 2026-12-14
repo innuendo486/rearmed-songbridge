@@ -475,7 +475,7 @@ static int manifest_read(sb_pak *p, const uint8_t *y, size_t n, char *err, size_
     sb_pak_arr *r = &m->arr[m->narr];
     char what[96];
     if (!(r->id = text(&d, a, "id"))) {  // an arrangement with no id is known by its place
-      char id[32];
+      char id[40];
       snprintf(id, sizeof id, "arrangement-%zu", i + 1);
       r->id = strdup(id);
       warn(p, "arrangement %zu has no id", i + 1);

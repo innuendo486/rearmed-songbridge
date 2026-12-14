@@ -6,11 +6,14 @@
 //                               took and the process's memory after the first tenth and at the end
 //   arttest threads IN N        8 threads, N conversions of each size in each, against one thread's result
 //   arttest fuzz IN N           N damaged copies of the picture: none may crash, each gives a whole texture
-//   arttest cmyk OUT            writes a 96 x 64 CMYK JPEG (a test input that sips cannot make)
+//   arttest cmyk OUT            writes a 96 x 64 CMYK JPEG (a test input that sips cannot make); on the Mac only, else
+//                               it fails
+#ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
-#include <fcntl.h>
 #include <mach/mach.h>
+#endif
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,12 +53,20 @@ static double now_ms(void) {
   return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
 }
 
-// the memory the process holds, as Activity Monitor counts it
+// the memory the process holds, as Activity Monitor counts it (on Linux, its resident pages)
 static uint64_t footprint(void) {
+#ifdef __APPLE__
   task_vm_info_data_t info;
   mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
   if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
   return info.phys_footprint;
+#else
+  unsigned long long size, resident;
+  FILE *f = fopen("/proc/self/statm", "r");
+  int got = f && fscanf(f, "%llu %llu", &size, &resident) == 2;
+  if (f) fclose(f);
+  return got ? resident * (uint64_t)sysconf(_SC_PAGESIZE) : 0;
+#endif
 }
 
 // a texture of the right size with the header's fixed fields
@@ -86,6 +97,12 @@ static void *worker(void *arg) {
   return 0;
 }
 
+#ifndef __APPLE__
+static int cmyk(const char *path) {
+  (void)path;
+  return 1;  // no writer of JPEG here
+}
+#else
 static int cmyk(const char *path) {
   enum { W = 96, H = 64 };
   static uint8_t pix[W * H * 4];
@@ -110,6 +127,7 @@ static int cmyk(const char *path) {
   CGImageRelease(img), CGDataProviderRelease(dp), CGColorSpaceRelease(cs);
   return ok ? 0 : 1;
 }
+#endif
 
 int main(int argc, char **argv) {
   if (argc == 3 && !strcmp(argv[1], "cmyk")) return cmyk(argv[2]);

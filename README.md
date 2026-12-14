@@ -30,14 +30,30 @@ the other's (one way only, or the folders contain each other):
 The app is not notarized: the first time, open it with a right-click and **Open** (or allow it in System Settings,
 Privacy & Security). Needs RS Re-ARMed 1.14.0 or later.
 
+### On Linux
+
+RS Re-ARMed's Linux edition (x86-64) runs the Mac game, so there the mod reads PC archives (`*_p.psarc`) and feedpaks
+as it does in the Mac edition.
+
+1. Download `Re-ARMed_Song_Bridge-<version>-x86_64.AppImage`, make it executable (`chmod +x`, or Allow executing in
+   the file's properties) and open it.
+2. Quit RS Re-ARMed and click **Install**. It puts `songbridge.so` into RS Re-ARMed's mods folder
+   (`~/.local/share/rs-rearmed/mods`, or `$RS_NATIVE_HOME/mods`); the game loads it at its next start. **Update** and
+   **Remove** work as on the Mac.
+
+The app uses the system's Python 3 with GTK 3 (PyGObject), as RS Re-ARMed's installer does; a desktop has them.
+`Re-ARMed_Song_Bridge-<version>-x86_64.AppImage --menu` adds it to the applications menu (`--no-menu` takes it out).
+The settings are in `~/.local/share/rs-rearmed/songbridge.ini`, and what is kept of feedpaks in
+`~/.cache/rs-rearmed/songbridge`. Needs RS Re-ARMed 1.23.0 or later, its first release with the Linux edition.
+
 ## Feedpaks (experimental)
 
 A [feedpak](https://github.com/got-feedBack/feedpak-spec) in `dlc` or a folder below it (`x.feedpak`, the zip or the
 folder form) is listed as a song of the edition and played from the package: its charts become the game's song files,
 its audio is repacked into the game's own format without being decoded, its cover becomes the album art, its lyrics
 the song's vocals, and tones the package carries in the game's form are used as they are. Nothing of the song is written to disk; the sizes of
-what a package turns into are kept in `~/Library/Caches/RS Re-ARMed/songbridge` (`RS_SONGBRIDGE_CACHE` names another
-folder), so that only a package's first start takes a moment. That folder can be deleted at any time.
+what a package turns into are kept in `~/Library/Caches/RS Re-ARMed/songbridge` (on Linux `~/.cache/rs-rearmed/songbridge`;
+`RS_SONGBRIDGE_CACHE` names another folder), so that only a package's first start takes a moment. That folder can be deleted at any time.
 
 A 7- or 8-string guitar and a 5- or 6-string bass are served in RS Extended Range's native form (the package's archive
 a native package, `PSXR`, with charts as wide as the instrument), so an edition plays them only with rearmed-mods'
@@ -46,8 +62,9 @@ one (steps from the guitar's standard, a cent offset of an octave down) is read 
 manifest gives an arrangement (its `tones`) take the place of the chart's.
 
 The game has four tones an arrangement changes between; a package's changes to more are left out. With
-`extended_tones = on` in `~/Library/Application Support/RS Re-ARMed/songbridge.ini` (the app's **Feedpak tones past
-four**; `RS_SONGBRIDGE_SETTINGS` names another file) they are written as Tone_E to Tone_Z, up to 26 in all. Only
+`extended_tones = on` in `~/Library/Application Support/RS Re-ARMed/songbridge.ini` (on Linux
+`~/.local/share/rs-rearmed/songbridge.ini`; the app's **Feedpak tones past four**; `RS_SONGBRIDGE_SETTINGS` names
+another file) they are written as Tone_E to Tone_Z, up to 26 in all. Only
 rearmed-mods' Seven-String Guitar (on RS Re-ARMed 1.22.0 or later) plays those; without it the changes are left out
 as before. The setting is read when the game starts.
 
@@ -83,6 +100,23 @@ Needs an RS Re-ARMed with the file provider interface (`rc_file.h`).
     app/build-app.sh --zip # and the release download; --test: the installer's tests
 
 `VERSION` is the mod's version: it is in the library, where the installer reads it.
+
+On Linux (x86-64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's headers), and
+`--install` puts it into `~/.local/share/rs-rearmed/mods`. What macOS has and Linux has not is in `linux/`: the
+CommonCrypto calls and `mergesort` (`linux/compat.c`, behind `linux/compat`), the installer app (`linux/gui`, Python
+and GTK 3), and the scripts:
+
+    linux/container-build.sh         # build/songbridge.so and the AppImage, built on Ubuntu 22.04 (podman or docker)
+    linux/container-build.sh --test  # the same after linux/test.sh in that container
+    linux/test.sh                    # the tests that need no game, on Linux
+    linux/appimage.sh                # the AppImage of what ./build.sh made, on this system
+
+The container's build runs on Ubuntu 22.04, Debian 12, SteamOS 3 and everything newer. The album art is read with
+stb_image there (`vendor/stb`) and scaled by the area of each source pixel, so its textures differ a little from the
+Mac's (scaled by Core Graphics). Everything else the mod serves unpacks to the same files as on the Mac; what it packs
+is packed by the system's zlib, whose bytes can differ (zlib-ng's do), and what is kept of feedpaks is worked out again
+when that zlib changes. The tests' tools on Linux: `cjpeg` (libjpeg-turbo's tools) for the album art's, `sox` and
+`vgmstream-cli` for the sound's (without them those say so and are left out).
 
 `RS_REARMED` names the rs-rearmed checkout to build against (default `~/src/rs-rearmed`). The tests compare with the
 offline converter (`--converter FILE`) and with sample archives: `--samples DIR`, a folder with songs as both

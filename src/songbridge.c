@@ -8,8 +8,8 @@
 //
 // A feedpak (x.feedpak, a zip file or a folder: feedsong.h) there is listed as x with this edition's suffix and served
 // as the song archive made of it, under the same rules: its song is shown once, and an archive wins over a package.
-// The sizes of what it is made of are kept in ~/Library/Caches/RS Re-ARMed/songbridge (RS_SONGBRIDGE_CACHE names
-// another folder), which can be deleted at any time.
+// The sizes of what it is made of are kept in ~/Library/Caches/RS Re-ARMed/songbridge, on Linux
+// ~/.cache/rs-rearmed/songbridge (RS_SONGBRIDGE_CACHE names another folder), which can be deleted at any time.
 //
 // The dlc folder is the last folder named "dlc" on a path. It is walked when the game lists a folder in it (again
 // when that was more than sb_rescan_ms ago; a file is read again only when its size or date changed).
@@ -80,16 +80,43 @@ static root roots[MAX_ROOTS];
 static int nroots;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 
+// The mod's own files where nothing names another place: the settings in RS Re-ARMed's folder, the cache among the
+// user's caches. On the Mac ~/Library/Application Support/RS Re-ARMed/NAME and ~/Library/Caches/RS Re-ARMed/songbridge/
+// NAME; on Linux, RS Re-ARMed's home there (RS_NATIVE_HOME, else $XDG_DATA_HOME/rs-rearmed, else
+// ~/.local/share/rs-rearmed) and $XDG_CACHE_HOME/rs-rearmed/songbridge (else ~/.cache/rs-rearmed/songbridge). 1, or 0
+// with no home to put it in.
+static int own_path(char *out, size_t n, int cache, const char *name) {
+  const char *home = getenv("HOME");
+#ifdef __linux__
+  const char *e = getenv(cache ? "XDG_CACHE_HOME" : "RS_NATIVE_HOME"), *x = cache ? 0 : getenv("XDG_DATA_HOME");
+  int k;
+  if (!cache && e && *e) k = snprintf(out, n, "%s/%s", e, name);
+  else if (cache && e && *e == '/') k = snprintf(out, n, "%s/rs-rearmed/songbridge/%s", e, name);
+  else if (!cache && x && *x == '/') k = snprintf(out, n, "%s/rs-rearmed/%s", x, name);
+  else if (home && *home) k = snprintf(out, n, cache ? "%s/.cache/rs-rearmed/songbridge/%s" : "%s/.local/share/rs-rearmed/%s", home, name);
+  else return 0;
+#else
+  if (!home) return 0;
+  int k = snprintf(out, n, cache ? "%s/Library/Caches/RS Re-ARMed/songbridge/%s" : "%s/Library/Application Support/RS Re-ARMed/%s",
+                   home, name);
+#endif
+  if (k < 0 || (size_t)k >= n) return 0;
+  if (cache) {  // the folder, without the slash after it
+    size_t l = strlen(out);
+    while (l > 1 && out[l - 1] == '/') out[--l] = 0;
+  }
+  return 1;
+}
+
 static int verbose(void) {
   static int on = -1;
   if (on < 0) {
     // RS_SONGBRIDGE_LOG, or (the game is started as an app, with no place for a variable) a file named "trace" in
     // the cache folder
-    const char *e = getenv("RS_SONGBRIDGE_LOG"), *home = getenv("HOME");
+    const char *e = getenv("RS_SONGBRIDGE_LOG");
     char flag[PATH_MAX];
     on = e && *e && *e != '0';
-    if (!on && home && snprintf(flag, sizeof flag, "%s/Library/Caches/RS Re-ARMed/songbridge/trace", home) < (int)sizeof flag)
-      on = !access(flag, F_OK);
+    if (!on && own_path(flag, sizeof flag, 1, "trace")) on = !access(flag, F_OK);
     sb_feedsong_log = on;
   }
   return on;
@@ -152,8 +179,8 @@ static const sb_books *books(void) {
 #endif
 
 // --- settings --------------------------------------------------------------------------------------------------------
-// ~/Library/Application Support/RS Re-ARMed/songbridge.ini (RS_SONGBRIDGE_SETTINGS names another file), one for both
-// editions, which the installer app writes: "name = value" lines, "#" a comment. Read once, when the mod starts.
+// ~/Library/Application Support/RS Re-ARMed/songbridge.ini, on Linux songbridge.ini in RS Re-ARMed's home
+// (RS_SONGBRIDGE_SETTINGS names another file), one for both editions, which the installer app writes: "name = value" lines, "#" a comment. Read once, when the mod starts.
 //   extended_tones = on    a feedpak's arrangement changes to more tones than four: Tone_E to Tone_Z, which
 //                          rearmed-mods' Seven-String Guitar plays (else, as without the setting, those changes are
 //                          left out)
@@ -162,11 +189,10 @@ static int setting_on(const char *v) {
 }
 
 static void settings_read(void) {
-  const char *e = getenv("RS_SONGBRIDGE_SETTINGS"), *home = getenv("HOME");
+  const char *e = getenv("RS_SONGBRIDGE_SETTINGS");
   char path[PATH_MAX], line[512];
   if (e && *e) snprintf(path, sizeof path, "%s", e);
-  else if (!home || snprintf(path, sizeof path, "%s/Library/Application Support/RS Re-ARMed/songbridge.ini", home) >= (int)sizeof path)
-    return;
+  else if (!own_path(path, sizeof path, 0, "songbridge.ini")) return;
   FILE *f = fopen(path, "r");
   if (!f) return;
   while (fgets(line, sizeof line, f)) {
@@ -186,9 +212,9 @@ static void settings_read(void) {
 static const char *cache_dir(void) {
   static char dir[PATH_MAX];
   if (!dir[0]) {
-    const char *e = getenv("RS_SONGBRIDGE_CACHE"), *home = getenv("HOME");
+    const char *e = getenv("RS_SONGBRIDGE_CACHE");
     if (e && *e) snprintf(dir, sizeof dir, "%s", e);
-    else if (home) snprintf(dir, sizeof dir, "%s/Library/Caches/RS Re-ARMed/songbridge", home);
+    else if (!own_path(dir, sizeof dir, 1, "")) dir[0] = 0;
   }
   return dir[0] ? dir : 0;
 }
@@ -507,7 +533,8 @@ static int64_t p_read(void *user, void *file, void *buf, uint64_t n, int64_t off
   handle *h = file;
   int64_t r = h->a->pak ? sb_feedsong_read(h->a->song, buf, n, off) : sb_virt_read(h->a->virt, h->fd, buf, n, off);
   if (r > 0) {
-    h->reads++, h->bytes += (uint64_t)r;
+    h->reads++;
+    h->bytes += (uint64_t)r;
     if ((uint64_t)(off + r) > h->upto) h->upto = (uint64_t)(off + r);
   }
   return r;

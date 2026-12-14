@@ -9,8 +9,12 @@ not square, the placeholder for what cannot be read. --plain is arttest built wi
 the memory after many conversions, `leaks`, and the same bytes from another build. With --samples (and --tools,
 rs-rearmed's tools/), the album art of every archive in that folder is compared with ours, header and size, and
 used as pictures. --photo is any large picture sips can read (cut square and scaled to 1024 as a source), --cover a
-picture used as it is (a feedpak's cover). Needs sips."""
-import argparse, math, os, re, struct, subprocess, sys, tempfile, zlib
+picture used as it is (a feedpak's cover). Needs sips.
+
+On Linux, where src/art.c reads pictures with stb_image, the JPEGs are written by cjpeg (libjpeg-turbo's tools) from
+pictures written here, and what only macOS has is left out, with a line that says so: the comparison with sips'
+scaling, the CMYK JPEG, --photo, and `leaks` (the build with the sanitizers looks for leaks there)."""
+import argparse, math, os, re, shutil, struct, subprocess, sys, tempfile, zlib
 
 sys.dont_write_bytecode = True  # importing run_varc_test must leave nothing in tests/
 checks = 0
@@ -152,6 +156,26 @@ def near(c, want, tol=40):
     return all(abs(a - b) <= tol for a, b in zip(c, want))
 
 
+MAC = sys.platform == "darwin"
+
+
+def to_jpeg(png, out, quality=None, grey=False):
+    """png written as a JPEG: by sips on the Mac, by cjpeg from a PPM (or for grey, a PGM) on Linux"""
+    if MAC:
+        args = ["sips", "-s", "format", "jpeg"] + (["-s", "formatOptions", str(quality)] if quality else []) + [png, "--out", out]
+        r = subprocess.run(args, capture_output=True, text=True)
+        ok(r.returncode == 0, "sips %s: %s" % (" ".join(args[1:]), r.stderr))
+        return
+    w, h, rgb = png_read(png)
+    pnm = out + (".pgm" if grey else ".ppm")
+    with open(pnm, "wb") as f:
+        f.write(b"%s\n%d %d\n255\n" % (b"P5" if grey else b"P6", w, h) + (rgb[0::3] if grey else rgb))
+    with open(out, "wb") as f:
+        r = subprocess.run(["cjpeg", "-quality", str(quality or 75)] + (["-grayscale"] if grey else []) + [pnm], stdout=f,
+                           stderr=subprocess.PIPE, text=True)
+    ok(r.returncode == 0, "cjpeg %s: %s" % (pnm, r.stderr))
+
+
 def rgbx(rgb):
     out = bytearray(len(rgb) // 3 * 4)
     out[0::4], out[1::4], out[2::4] = rgb[0::3], rgb[1::3], rgb[2::3]
@@ -169,13 +193,17 @@ def main():
     ap.add_argument("--srgb", default="/System/Library/ColorSync/Profiles/sRGB Profile.icc", help="the sRGB profile, for --photo")
     ap.add_argument("--keep", help="leave the pictures and textures in this folder")
     a = ap.parse_args()
+    if not MAC and not shutil.which("cjpeg"):
+        sys.exit("FAIL: no cjpeg to write the JPEGs with (libjpeg-turbo's tools: libjpeg-turbo-progs, libjpeg-turbo-utils)")
+    if not MAC and a.photo:
+        sys.exit("FAIL: --photo needs sips (the Mac)")
     tmpdir = None if a.keep else tempfile.TemporaryDirectory()
     tmp = a.keep or tmpdir.name
     os.makedirs(tmp, exist_ok=True)
     T = lambda name: os.path.join(tmp, name)
 
-    def run(*args, exe=None):
-        return subprocess.run([exe or a.arttest] + [str(x) for x in args], capture_output=True, text=True)
+    def run(*args, exe=None, env=None):
+        return subprocess.run([exe or a.arttest] + [str(x) for x in args], capture_output=True, text=True, env=env)
 
     def sips(*args):
         r = subprocess.run(["sips"] + [str(x) for x in args], capture_output=True, text=True)
@@ -213,7 +241,7 @@ def main():
     w = 512
     rows = [bytes((0, 255, 0)) * w if y < w // 4 else bytes((255, 0, 0)) * (w // 2) + bytes((0, 0, 255)) * (w // 2) for y in range(w)]
     png_write(T("rgb.png"), w, w, rows)
-    sips("-s", "format", "jpeg", "-s", "formatOptions", "95", T("rgb.png"), "--out", T("rgb.jpg"))
+    to_jpeg(T("rgb.png"), T("rgb.jpg"), 95)
     for src in ("rgb.png", "rgb.jpg"):
         for px in EDGES:
             said, _, pix = convert(T(src), px, "rgb")
@@ -230,9 +258,8 @@ def main():
     png_write(T("tiny.png"), 16, 16, q)
     # grey: dark on top to light at the bottom
     png_write(T("grey.png"), 256, 256, [bytes((y,)) * 256 for y in range(256)], kind=0)
-    sips("-s", "format", "jpeg", T("grey.png"), "--out", T("grey.jpg"))
-    r = subprocess.run(["sips", "-g", "space", T("grey.jpg")], capture_output=True, text=True).stdout
-    grey_jpeg = "Gray" in r
+    to_jpeg(T("grey.png"), T("grey.jpg"), grey=True)
+    grey_jpeg = not MAC or "Gray" in subprocess.run(["sips", "-g", "space", T("grey.jpg")], capture_output=True, text=True).stdout
     # 3000 x 2000: the middle 2000 columns must be kept: green and yellow bands at their ends, red and blue outside,
     # white on the top tenth
     mid = lambda c: bytes((0, 255, 0)) * 200 + bytes(c) * 1600 + bytes((255, 255, 0)) * 200
@@ -243,7 +270,7 @@ def main():
            [bytes((255, 255, 0)) * 2000] * 200 + [bytes((0, 0, 255)) * 2000] * 500
     png_write(T("tall.png"), 2000, 3000, tall)
     r = run("cmyk", T("cmyk.jpg"))
-    cmyk = r.returncode == 0
+    cmyk = r.returncode == 0  # (arttest writes none on Linux)
     if cmyk:
         r = subprocess.run(["sips", "-g", "space", T("cmyk.jpg")], capture_output=True, text=True).stdout
         cmyk = "CMYK" in r
@@ -334,7 +361,15 @@ def main():
         sips("-z", 1024, 1024, "--matchTo", a.srgb, T("photo%d_sq.png" % i), "--out", T("photo%d.png" % i))
         sources.append(("photo " + os.path.basename(photo), T("photo%d.png" % i), 1024))
     for i, cover in enumerate(a.cover):
-        sips("-s", "format", "png", cover, "--out", T("cover%d.png" % i))
+        if MAC:
+            sips("-s", "format", "png", cover, "--out", T("cover%d.png" % i))
+        elif open(cover, "rb").read(8) == b"\x89PNG\r\n\x1a\n":
+            shutil.copyfile(cover, T("cover%d.png" % i))
+        else:
+            print("cover %s is no PNG: not compared on Linux (converted below all the same)" % os.path.basename(cover))
+            for px in EDGES:
+                ok(convert(cover, px, "cover%d" % i)[0] == "picture", "the cover at %d" % px)
+            continue
         cw, ch, _ = png_read(T("cover%d.png" % i))
         if cw == ch and cw in (256, 512, 1024):
             sources.append(("cover " + os.path.basename(cover), T("cover%d.png" % i), cw))
@@ -342,7 +377,8 @@ def main():
             print("cover %s is %d x %d: not compared (converted below all the same)" % (os.path.basename(cover), cw, ch))
             for px in EDGES:
                 ok(convert(cover, px, "cover%d" % i)[0] == "picture", "the cover at %d" % px)
-    print("PSNR in dB at 64, 128, 256: ours against a box filter's scaling | against sips' scaling | the compressor alone on the box filter's")
+    print("PSNR in dB at 64, 128, 256: ours against a box filter's scaling | against sips' scaling | the compressor alone on the box filter's"
+          + ("" if MAC else " (no sips here: its column is left out)"))
     for name, path, edge in sources:
         sw, sh, src = png_read(path)
         ok(sw == edge and sh == edge, name + ": the size expected")
@@ -354,8 +390,9 @@ def main():
             said, _, pix = convert(path, px, "q")
             ok(said == "picture", name + ": read")
             cols[0].append(psnr(pix, ref[px]))
-            sips("-z", px, px, path, "--out", T("sips.png"))
-            cols[1].append(psnr(pix, png_read(T("sips.png"))[2]))
+            if MAC:
+                sips("-z", px, px, path, "--out", T("sips.png"))
+                cols[1].append(psnr(pix, png_read(T("sips.png"))[2]))
             open(T("ref.rgbx"), "wb").write(rgbx(ref[px]))
             r = run("dxt1", T("ref.rgbx"), px, T("ref.dxt"))
             ok(r.returncode == 0, "the compressor alone: " + r.stderr)
@@ -369,7 +406,9 @@ def main():
         if name.startswith("cover"):  # a cover given on the command line may be as busy as it likes: only that it is the picture
             floor = 20
         ok(min(cols[2]) > floor, "%s: the compressor alone keeps %d dB" % (name, floor))
-        ok(min(cols[1]) > floor, "%s: %d dB against sips' scaling" % (name, floor))
+        ok(not MAC or min(cols[1]) > floor, "%s: %d dB against sips' scaling" % (name, floor))
+        if not MAC:  # the box filter's scaling is ours there, but for the rounding: as good as the compressor
+            ok(min(cols[0]) > floor, "%s: %d dB against the box filter's scaling" % (name, floor))
         if name.startswith("photo"):
             ok(min(cols[0]) > 30, name + ": 30 dB against the box filter's scaling")
 
@@ -392,13 +431,14 @@ def main():
     r = run("fuzz", T("made.png"), 150)
     ok(r.returncode == 0, "damaged PNGs: %s%s" % (r.stdout, r.stderr[-2000:]))
     print("PNG,", r.stdout.strip())
-    r = run("loop", T("rgb.jpg"), 256, 300)
+    # on Linux the sanitizers look for leaks unless told not to, which linux/test.sh tells the other programs
+    r = run("loop", T("rgb.jpg"), 256, 300, env=None if MAC else dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))
     ok(r.returncode == 0, "300 rounds under the sanitizers (which look for leaks at the end): %s%s" % (r.stdout, r.stderr[-2000:]))
     if a.plain:
         big, what = T("wide.png"), "a 3000 x 2000 PNG"
         if a.photo:  # the whole photo as a JPEG, as large as it is
             big = T("big.jpg")
-            sips("-s", "format", "jpeg", T("photo0_sq.png"), "--out", big)
+            to_jpeg(T("photo0_sq.png"), big)
             what = "a %d x %d JPEG" % (sides[0], sides[0])
         print("time for one conversion (and the memory gained from the first tenth of the rounds to the last):")
         for label, p in (("a 1024 x 1024 PNG", T("made.png")), ("a 512 x 512 JPEG", T("rgb.jpg")), ("no picture", "-"), ("noise", T("noise.bin")), (what, big)):
@@ -411,9 +451,12 @@ def main():
                 ok(int(late) - int(early) < 2048, "%s at %d: memory grew from %s to %s KiB over %d rounds" % (label, px, early, late, rounds))
                 line.append("%s ms (%+d KiB)" % (ms, int(late) - int(early)))
             print("   %-28s 64: %s, 128: %s, 256: %s" % (label, *line))
-        r = subprocess.run(["leaks", "-q", "--atExit", "--", a.plain, "loop", T("rgb.jpg"), "256", "200"], capture_output=True, text=True)
-        m = re.search(r"(\d+) leaks? for (\d+) total leaked bytes", r.stdout)
-        if m:
+        r = subprocess.run(["leaks", "-q", "--atExit", "--", a.plain, "loop", T("rgb.jpg"), "256", "200"], capture_output=True, text=True) \
+            if shutil.which("leaks") else None
+        m = r and re.search(r"(\d+) leaks? for (\d+) total leaked bytes", r.stdout)
+        if r is None:
+            print("leaks: not on this system (the sanitizers' build looked for leaks after its 300 rounds)")
+        elif m:
             ok(m.group(1) == "0", "leaks: " + m.group(0))
             print("leaks --atExit after 200 conversions:", m.group(0))
         else:

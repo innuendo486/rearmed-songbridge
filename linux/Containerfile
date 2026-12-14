@@ -1,0 +1,9 @@
+# The system the Linux build is made on (linux/container-build.sh): an old one, so that the library runs on it and on
+# everything newer. A program asks for the C library it was built with or a newer one; Ubuntu 22.04 has glibc 2.35,
+# which Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3 and their successors have or pass, as RS Re-ARMed's Linux build
+# asks. Python 3 for the tests and the AppImage's app (which uses the system's own when it runs), cjpeg for the album art's test.
+FROM docker.io/library/ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential python3 curl ca-certificates file zlib1g-dev libjpeg-turbo-progs \
+    && rm -rf /var/lib/apt/lists/*

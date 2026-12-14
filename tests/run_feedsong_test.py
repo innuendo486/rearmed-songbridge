@@ -13,6 +13,11 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_varc_test as varc  # the archive reader with this repository's keys
 
+# rearmed-mods' stems helper keeps a copy of the game's codebook library: in the Mac's caches, on Linux in
+# $XDG_CACHE_HOME/rs-rearmed/stems (else ~/.cache)
+CODEBOOKS = os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin") if sys.platform == "darwin" else \
+    os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "rs-rearmed", "stems", "codebooks.bin")
+
 checks = 0
 
 
@@ -224,7 +229,7 @@ def main():
     ap.add_argument("--vocalstest")
     ap.add_argument("--samples")
     ap.add_argument("--nativecheck", help="tests/nativecheck.c built with rearmed-mods' reader")
-    ap.add_argument("--codebooks", default=os.path.expanduser("~/Library/Caches/RS Re-ARMed/stems/codebooks.bin"))
+    ap.add_argument("--codebooks", default=CODEBOOKS)
     a = ap.parse_args()
     if not os.path.exists(a.codebooks):
         print("skipped: no codebook library at", a.codebooks)
@@ -233,6 +238,9 @@ def main():
         print("skipped: no --pak given")
         return
     px = varc.reader(a.tools, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "keys.h"))
+    sound_tools = shutil.which("vgmstream-cli") and shutil.which("sox")
+    if not sound_tools:
+        print("skipped: the audio played and compared with the package's (it needs sox and vgmstream-cli)")
     with tempfile.TemporaryDirectory() as tmp:
         if a.samples and a.vocalstest:
             samples_vocals(a, px, tmp)
@@ -315,7 +323,7 @@ def main():
                     fid, off, size = struct.unpack_from("<III", d, 44)
                     wem = by.get(adir + "%d.wem" % fid)
                     ok(wem is not None and d[64:64 + size] == wem[:size], bnk + ": names its audio and starts with it")
-                    if ogg in z.namelist() and plat == "mac":
+                    if ogg in z.namelist() and plat == "mac" and sound_tools:
                         open(os.path.join(tmp, "a.wem"), "wb").write(wem)
                         open(os.path.join(tmp, "a.ogg"), "wb").write(z.read(ogg))
                         subprocess.run(["vgmstream-cli", "-o", os.path.join(tmp, "a.wav"), os.path.join(tmp, "a.wem")], check=True, capture_output=True)
