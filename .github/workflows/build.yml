@@ -1,0 +1,126 @@
+# The Mac and Linux builds and the tests that need no game, on GitHub: on every push and pull request, by hand
+# (Actions, Build, Run workflow), and for a release (release.yml calls it). Each is built against RS Re-ARMed's
+# checkout at the release the mod is for (rc_file.h; the tests read archives with its tools/). What they make is the
+# run's artifact, kept 30 days, for someone signed in to GitHub; a release is for anyone.
+#   Mac: Re-ARMed-Song-Bridge-<version>.zip (the app, with songbridge.dylib inside; signed ad hoc, as by hand)
+#   Linux: linux/container-build.sh --test, as on a PC (Ubuntu 22.04 in a container, so the mod and the AppImage run
+#   on that system and everything newer): Re-ARMed_Song_Bridge-<version>-x86_64.AppImage and songbridge.so. A zip
+#   keeps no file modes: make the AppImage executable again after unpacking it.
+name: Build
+
+on:
+  push:
+    branches: ["**"]  # (a tag is release.yml's, which calls this)
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    outputs:
+      version:
+        description: the mod's version (VERSION)
+        value: ${{ jobs.mac.outputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  TZ: UTC
+  # the RS Re-ARMed the mod is built against
+  RS_REARMED_REPO: bbelgg/rs-rearmed
+  RS_REARMED_REF: v1.23.0
+
+jobs:
+  mac:
+    name: Mac
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: songbridge
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.RS_REARMED_REPO }}
+          ref: ${{ env.RS_REARMED_REF }}
+          path: rs-rearmed
+          persist-credentials: false
+
+      - name: Tests
+        working-directory: songbridge
+        run: |
+          export RS_REARMED=$GITHUB_WORKSPACE/rs-rearmed
+          ./build.sh --test-varc
+          ./build.sh --test-pak
+          ./build.sh --test-cache
+          app/build-app.sh --test
+
+      - name: Build
+        id: build
+        working-directory: songbridge
+        run: |
+          RS_REARMED=$GITHUB_WORKSPACE/rs-rearmed app/build-app.sh --zip
+          version=$(cat VERSION)
+          zip=app/build/Re-ARMed-Song-Bridge-$version.zip
+          [[ -s $zip ]] || { echo "::error::the build made no $zip"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "Mac, built against $RS_REARMED_REPO at $RS_REARMED_REF."
+            echo
+            echo '```'
+            echo "$(basename "$zip") $(stat -f %z "$zip") bytes, sha256 $(shasum -a 256 "$zip" | cut -d' ' -f1)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mac
+          path: songbridge/app/build/Re-ARMed-Song-Bridge-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: songbridge
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.RS_REARMED_REPO }}
+          ref: ${{ env.RS_REARMED_REF }}
+          path: rs-rearmed
+          persist-credentials: false
+
+      - name: Build and test
+        working-directory: songbridge
+        run: |
+          RS_REARMED=$GITHUB_WORKSPACE/rs-rearmed linux/container-build.sh --test
+          app=build/Re-ARMed_Song_Bridge-$(cat VERSION)-x86_64.AppImage
+          [[ -s $app ]] || { echo "::error::the build made no $app"; exit 1; }
+          {
+            echo "Linux, built against $RS_REARMED_REPO at $RS_REARMED_REF."
+            echo
+            echo '```'
+            for f in "$app" build/songbridge.so; do
+              echo "$(basename "$f") $(stat -c %s "$f") bytes, sha256 $(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux
+          path: |
+            songbridge/build/Re-ARMed_Song_Bridge-*-x86_64.AppImage
+            songbridge/build/songbridge.so
+          if-no-files-found: error
+          retention-days: 30

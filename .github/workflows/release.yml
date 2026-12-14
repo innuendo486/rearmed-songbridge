@@ -1,0 +1,58 @@
+# A release: push a tag v<VERSION> (the version in VERSION) on main, and this builds and tests the Mac and Linux
+# versions (build.yml) and makes a draft release of that tag with the Mac's zip, the Linux AppImage and songbridge.so,
+# and the SHA-256 of each. Write its notes on GitHub (Releases, the draft, Edit), then publish it.
+#   git tag v0.4.0 && git push origin v0.4.0
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: The draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          [[ $TAG == "v$VERSION" ]] || { echo "::error::the tag $TAG is not v$VERSION: VERSION says $VERSION"; exit 1; }
+          cd dist
+          zip=Re-ARMed-Song-Bridge-$VERSION.zip
+          app=Re-ARMed_Song_Bridge-$VERSION-x86_64.AppImage
+          for f in "$zip" "$app" songbridge.so; do
+            [[ -s $f ]] || { echo "::error::the build made no $f"; exit 1; }
+          done
+          {
+            echo "Mac (Apple Silicon): download $zip, unzip it and open Re-ARMed Song Bridge to install the mod."
+            echo
+            echo "Linux (RS Re-ARMed's Linux edition, 1.23.0 or later, x86-64): download $app, make it executable"
+            echo "(chmod +x, or the file's Properties: Allow executing), open it and install. It needs Python 3 with GTK 3,"
+            echo "as RS Re-ARMed's installer does. songbridge.so is the mod alone, for RS Re-ARMed's mods folder"
+            echo "(~/.local/share/rs-rearmed/mods)."
+            echo
+            echo '```'
+            sha256sum "$zip" "$app" songbridge.so
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" "$zip" "$app" songbridge.so --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "rearmed-songbridge $VERSION" --notes-file notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"

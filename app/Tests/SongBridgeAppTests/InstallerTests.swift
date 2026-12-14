@@ -48,6 +48,33 @@ final class InstallerTests: XCTestCase {
         XCTAssertFalse(i.extendedTones)
     }
 
+    func testHideDuplicatesSetting() throws {
+        try edition("")
+        let i = Installer(bundled: try library("1.2.3"), home: home, gameIsRunning: { false })
+        i.refresh()
+        XCTAssertTrue(i.hideDuplicates)  // on without the line, as the mod reads it
+        i.setHideDuplicates(false)
+        XCTAssertFalse(i.hideDuplicates)
+        XCTAssertEqual(try String(contentsOf: i.settingsURL, encoding: .utf8),
+                       "# Re-ARMed Song Bridge's settings: the game reads them when it starts\nhide_duplicate_feedpaks = off\n")
+        i.refresh()
+        XCTAssertFalse(i.hideDuplicates)
+        // beside the other setting, which stays as it is
+        i.setExtendedTones(true)
+        i.setHideDuplicates(true)
+        XCTAssertEqual(try String(contentsOf: i.settingsURL, encoding: .utf8),
+                       "# Re-ARMed Song Bridge's settings: the game reads them when it starts\n"
+                       + "hide_duplicate_feedpaks = on\nextended_tones = on\n")
+        i.refresh()
+        XCTAssertTrue(i.hideDuplicates && i.extendedTones)
+        try "Hide_Duplicate_Feedpaks = no # comment\n".write(to: i.settingsURL, atomically: true, encoding: .utf8)
+        i.refresh()
+        XCTAssertFalse(i.hideDuplicates)
+        try "hide_duplicate_feedpaks =\n".write(to: i.settingsURL, atomically: true, encoding: .utf8)
+        i.refresh()
+        XCTAssertFalse(i.hideDuplicates)  // (no value: not on, as the mod reads it)
+    }
+
     func testNoGame() throws {
         let i = Installer(bundled: try library("1.2.3"), home: home, gameIsRunning: { false })
         i.refresh()

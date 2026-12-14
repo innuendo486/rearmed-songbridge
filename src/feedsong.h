@@ -34,6 +34,9 @@ sb_feedsong *sb_feedsong_open(const char *path, int platform, const char *cache_
 const char *sb_feedsong_key(const sb_feedsong *s);
 // What there is to say of the package for a log (what was left out, repaired or made up), "" when nothing
 const char *sb_feedsong_note(const sb_feedsong *s);
+// The archive's song list manifest (.hsan) as the game reads it: n bytes of JSON, kept with the sizes (there as long
+// as s is), or 0
+const char *sb_feedsong_hsan(const sb_feedsong *s, size_t *n);
 int64_t sb_feedsong_size(const sb_feedsong *s);
 // n bytes of the archive at off, from any thread: the bytes read, 0 at or past the end, -1 for an error
 int64_t sb_feedsong_read(sb_feedsong *s, void *buf, uint64_t n, int64_t off);

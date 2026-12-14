@@ -54,6 +54,9 @@ its audio is repacked into the game's own format without being decoded, its cove
 the song's vocals, and tones the package carries in the game's form are used as they are. Nothing of the song is written to disk; the sizes of
 what a package turns into are kept in `~/Library/Caches/RS Re-ARMed/songbridge` (on Linux `~/.cache/rs-rearmed/songbridge`;
 `RS_SONGBRIDGE_CACHE` names another folder), so that only a package's first start takes a moment. That folder can be deleted at any time.
+A start that finds many new packages makes them on as many threads as the processor has, up to sixteen, while the game
+waits at its profile screen, and the game's log counts them every ten seconds: a library of 2,144 took two minutes on
+a four-core desktop processor of 2014, and the starts after took no time for them.
 
 A 7- or 8-string guitar and a 5- or 6-string bass are served in RS Extended Range's native form (the package's archive
 a native package, `PSXR`, with charts as wide as the instrument), so an edition plays them only with rearmed-mods'
@@ -67,6 +70,15 @@ The game has four tones an arrangement changes between; a package's changes to m
 another file) they are written as Tone_E to Tone_Z, up to 26 in all. Only
 rearmed-mods' Seven-String Guitar (on RS Re-ARMed 1.22.0 or later) plays those; without it the changes are left out
 as before. The setting is read when the game starts.
+
+A package converted from an archive is the same song with a song key of its own, which the game would list twice. A
+package is therefore left out when the game already has a song with the same artist and title, as the song list
+manifests give them (whatever the case of Latin letters, the spaces and the punctuation): in an archive in `dlc`, in
+the game's own `songs.psarc` beside it, or in an earlier package. A song of the first Rocksmith's DLC (the RS1
+compatibility pack) counts only when RS Re-ARMed counts that DLC as owned, as the game shows only those. The game's
+log counts the packages left out. `hide_duplicate_feedpaks = off` in the same file (the app's **Hide duplicate
+feedpaks**, on unless turned off) lists them all. A package by the name of an archive in its folder (`x.feedpak` beside
+`x_p.psarc` or `x_m.psarc`) is left out whatever its song, as the two would be listed by one name.
 
 It is experimental: two packages have been played, in both editions. What it does not do yet:
 
@@ -83,7 +95,6 @@ It is experimental: two packages have been played, in both editions. What it doe
 - **Tones made outside the game.** Without a tone in the game's own form an arrangement gets a plain default tone.
 - **Phrase names.** The package format has none, so every phrase counts as its own: the game's difficulty for one
   chorus does not carry to the next.
-- **A song that is also there as an archive** is shown twice: nothing says the two are one song.
 - **Two songs whose audio gets the same number** (it is made from the song's name; unlikely, not checked).
 
 What was left out of a package, or put right in it, is said in the game's log (`[songbridge]`). An empty file named
@@ -100,6 +111,11 @@ Needs an RS Re-ARMed with the file provider interface (`rc_file.h`).
     app/build-app.sh --zip # and the release download; --test: the installer's tests
 
 `VERSION` is the mod's version: it is in the library, where the installer reads it.
+
+On GitHub, every push and pull request builds the Mac and Linux versions and runs the tests that need no game
+(`.github/workflows/build.yml`). A release: set `VERSION`, push the commit to main, then a tag `v<VERSION>`
+(`git tag v0.4.0 && git push origin v0.4.0`). `release.yml` builds and tests both again and makes a draft release
+of that tag with the Mac's zip, the Linux AppImage and `songbridge.so`; write its notes and publish it on GitHub.
 
 On Linux (x86-64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's headers), and
 `--install` puts it into `~/.local/share/rs-rearmed/mods`. What macOS has and Linux has not is in `linux/`: the
@@ -128,7 +144,8 @@ there), and packages made from a sample: a 7- and an 8-string lead, a 5- and a 6
 7-string one, with the sample itself as the stock control.
 The parts a feedpak's archive is made of have tests of their own: `--test-pak`, `--test-varc`, `--test-wem`,
 `--test-cache`, `--test-feed` (`--pak FILE` for each package to try, the zip or the folder form; the first zip is also
-made into a package of extended instruments and the manifest's own tones), and `tests/build_*_test.sh` for the song
+made into a package of extended instruments and the manifest's own tones), `--test-names --pak FILE` (a package left
+out beside a song with its artist and title, in both editions), and `tests/build_*_test.sh` for the song
 file writer, the manifests, the sound banks and the album art. Where rearmed-mods is checked out (`RS_MODS`, default
 `~/src/rearmed-mods`), the native charts and manifests written are also read by its own reader of the format. Some need the game's codebook library, which the game
 gives at run time and rearmed-mods' stems helper keeps a copy of; without it they say so and skip.

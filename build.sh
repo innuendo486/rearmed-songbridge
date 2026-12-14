@@ -6,6 +6,7 @@
 # ./build.sh --test-wem   the Ogg to .wem repacker's tests (arguments after it go to tests/run_wem_test.py)
 # ./build.sh --test-pak   the feedpak reader's tests (arguments after it go to tests/run_pak_test.py)
 # ./build.sh --test-cache the size cache's test
+# ./build.sh --test-names --pak FILE  a feedpak of an archive's song, by artist and title (tests/run_names_test.py)
 # RS_REARMED: the rs-rearmed checkout with tools/ws7/recomp/runtime/rc_file.h
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -104,6 +105,16 @@ if [ "${1:-}" = --test ]; then
   $cc $inc -O1 -g -fsanitize=address,undefined -DSB_TEST "$here/tests/sbtest.c" "$here/src/psarc.c" \
     "$here/src/songbridge.c" $feed "$runtime/rc_file.c" $vobj $feedlibs -o "$out/sbtest"
   exec python3 -I "$here/tests/run_tests.py" "$out/sbtest" "$@"
+fi
+
+if [ "${1:-}" = --test-names ]; then
+  shift
+  vendored "-g -fsanitize=address,undefined"
+  $cc $inc -O1 -g -fsanitize=address,undefined -DSB_TEST "$here/tests/sbtest.c" "$here/src/psarc.c" \
+    "$here/src/songbridge.c" $feed "$runtime/rc_file.c" $vobj $feedlibs -o "$out/sbtest"
+  $cc -O1 -g -fsanitize=address,undefined "$here/tests/varctest.c" "$here/src/varc.c" "$here/src/psarc.c" $compat $syslibs \
+    -o "$out/varctest"
+  exec python3 -I "$here/tests/run_names_test.py" "$out/sbtest" "$out/varctest" "$@"
 fi
 
 if [ $linux = 1 ]; then

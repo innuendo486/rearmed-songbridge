@@ -65,6 +65,35 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(i.extended_tones)
         self.assertFalse(os.path.exists(i.settings_path + ".new"))
 
+    def test_hide_duplicates_setting(self):
+        self.game()
+        i = self.make()
+        i.refresh()
+        self.assertTrue(i.hide_duplicates)  # on without the line, as the mod reads it
+        i.set_hide_duplicates(False)
+        self.assertFalse(i.hide_duplicates)
+        self.assertEqual(self.read(i.settings_path),
+                         "# Re-ARMed Song Bridge's settings: the game reads them when it starts\n"
+                         "hide_duplicate_feedpaks = off\n")
+        i.refresh()
+        self.assertFalse(i.hide_duplicates)
+        # beside the other setting, which stays as it is
+        i.set_extended_tones(True)
+        i.set_hide_duplicates(True)
+        self.assertEqual(self.read(i.settings_path),
+                         "# Re-ARMed Song Bridge's settings: the game reads them when it starts\n"
+                         "hide_duplicate_feedpaks = on\nextended_tones = on\n")
+        i.refresh()
+        self.assertTrue(i.hide_duplicates and i.extended_tones)
+        with open(i.settings_path, "w") as f:
+            f.write("Hide_Duplicate_Feedpaks = no # comment\n")
+        i.refresh()
+        self.assertFalse(i.hide_duplicates)
+        with open(i.settings_path, "w") as f:
+            f.write("hide_duplicate_feedpaks =\n")
+        i.refresh()
+        self.assertFalse(i.hide_duplicates)  # (no value: not on, as the mod reads it)
+
     def test_no_game(self):
         i = self.make()
         i.refresh()

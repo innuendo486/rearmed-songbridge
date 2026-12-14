@@ -245,6 +245,18 @@ void sb_arc_keys(const sb_arc *a, void (*f)(void *ctx, const char *key), void *c
   }
 }
 
+void sb_arc_each(const sb_arc *a, int fd, const char *sfx, void (*f)(void *ctx, const char *data, size_t n), void *ctx) {
+  const char *p = 0;
+  size_t len = 0;
+  for (uint32_t k = 0; k + 1 < a->n; k++) {
+    p = name_at(a->names, a->names_len, p, len, &len);
+    if (!ends_with(p, len, sfx)) continue;
+    uint8_t *d = read_entry(a, fd, k + 1);
+    if (d) f(ctx, (const char *)d, (size_t)a->e[k + 1].len);
+    free(d);
+  }
+}
+
 // --- the other platform's texts ----------------------------------------------------------------------------------
 // *s (len *n, malloc'd, a 0 after it) with every `from` replaced by `to`; 0 when out of memory
 static int replace(char **s, size_t *n, const char *from, const char *to) {
