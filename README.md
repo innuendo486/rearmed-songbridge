@@ -112,6 +112,11 @@ Needs an RS Re-ARMed with the file provider interface (`rc_file.h`).
 
 `VERSION` is the mod's version: it is in the library, where the installer reads it.
 
+On GitHub, every push and pull request builds the Mac and Linux versions and runs the tests that need no game
+(`.github/workflows/build.yml`). A release: set `VERSION`, push the commit to main, then a tag `v<VERSION>`
+(`git tag v0.4.0 && git push origin v0.4.0`). `release.yml` builds and tests both again and makes a draft release
+of that tag with the Mac's zip, the Linux AppImage and `songbridge.so`; write its notes and publish it on GitHub.
+
 On Linux (x86-64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's headers), and
 `--install` puts it into `~/.local/share/rs-rearmed/mods`. What macOS has and Linux has not is in `linux/`: the
 CommonCrypto calls and `mergesort` (`linux/compat.c`, behind `linux/compat`), the installer app (`linux/gui`, Python
