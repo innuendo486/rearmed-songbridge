@@ -7,6 +7,8 @@
 # here is skipped, with a line that says so: --test (the offline converter, SB_CONVERTER), --test-feed and
 # --test-names (feedpaks, SB_PAKS: a folder of them), the sound's tests without sox and vgmstream-cli, and the parts
 # of the others that need the game's codebook library (rearmed-mods' stems helper keeps a copy) or sample archives.
+# EMULATED=1 (linux/container-build.sh for another architecture than the machine's, under qemu-user): the album art's
+# test looks for no leaks, which LeakSanitizer can't do there, and says so.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 export RS_REARMED=${RS_REARMED:-$HOME/src/rs-rearmed}
