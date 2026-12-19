@@ -12,24 +12,29 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 entry="$data/applications/rearmed-songbridge.desktop"
 kept="$data/rearmed-songbridge/Re-ARMed_Song_Bridge.AppImage"
 icon="$here/icon.svg"
+named_icon="$data/icons/hicolor/scalable/apps/rearmed-songbridge.svg"
+hidden_key=X-Rearmed-Songbridge-Window-Icon=true  # (in the hidden entry for the title bar's icon, which is no menu's)
+
+# PATH as a desktop entry's string (its backslashes doubled)
+entry_string() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
 
 # The AppImage this is, copied to $kept (unless it is that copy), with the icon where the desktop finds it by name.
 # 1 when this is no AppImage.
 keep() {
   [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] || return 1
-  mkdir -p "$(dirname "$kept")" "$data/icons/hicolor/scalable/apps"
+  mkdir -p "$(dirname "$kept")" "$(dirname "$named_icon")"
   if [ "$(readlink -f "$APPIMAGE")" != "$(readlink -f "$kept" 2>/dev/null)" ]; then
     cp "$APPIMAGE" "$kept.new" && chmod 755 "$kept.new" && mv -f "$kept.new" "$kept"
   fi
-  cp "$icon" "$data/icons/hicolor/scalable/apps/rearmed-songbridge.svg"
+  cp "$icon" "$named_icon"
 }
 
 case "${1:-}" in
 --menu)
   if keep; then
-    exec_line="\"$kept\"" icon_line=rearmed-songbridge
+    exec_line="\"$kept\"" icon_line=$(entry_string "$named_icon")
   else
-    exec_line="\"$here/rearmed-songbridge\"" icon_line=$icon
+    exec_line="\"$here/rearmed-songbridge\"" icon_line=$(entry_string "$icon")
   fi
   mkdir -p "$(dirname "$entry")"
   cat > "$entry" <<END
@@ -51,8 +56,56 @@ END
   exit 0 ;;
 esac
 
-# An AppImage opened while the menu starts a kept copy: the copy becomes this one
-if [ -f "$entry" ] && [ -f "$kept" ]; then keep; fi
+# Whether the entry is the hidden one: it has the mark, or it is word for word, Exec aside, what 0.4.0's test builds
+# wrote before it had one (with the icon by its name)
+hidden() {
+  grep -qx "$hidden_key" "$entry" 2>/dev/null && return 0
+  [ "$(grep -v '^Exec=' "$entry" 2>/dev/null)" = "[Desktop Entry]
+Type=Application
+Name=Re-ARMed Song Bridge
+Icon=rearmed-songbridge
+Terminal=false
+NoDisplay=true
+StartupWMClass=rearmed-songbridge" ]
+}
+
+# The window's icon. KDE's KWin takes a Wayland window's icon from the desktop entry named for its app id alone
+# (rearmed-songbridge.desktop, in an applications folder), and GTK 3 can't give it one there: with no such entry, the
+# title bar has a Wayland logo. So when there is none, one is written that no menu shows (NoDisplay=true); an entry
+# there that is not this hidden one (--menu's, or the user's, even a link to one that is gone) is left as it is, and
+# the hidden one is written again as what it starts changes. After --no-menu this writes it again, and it still shows
+# nowhere. What fails is passed over: the window opens either way.
+# The entries written here name the icon by its file's path, not by its name in the theme: Plasma's task manager keeps
+# a name it once looked up and didn't find for the rest of the login (as an earlier version's window makes it do,
+# before the icon was copied), and its taskbar then shows no icon; a path is read as it is.
+hidden_entry() {
+  if [ -e "$entry" ] || [ -L "$entry" ]; then hidden || return 0; fi
+  if [ -f "$kept" ]; then exec_line="\"$kept\""
+  elif [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ]; then exec_line="\"$APPIMAGE\""
+  else exec_line="\"$here/rearmed-songbridge\""
+  fi
+  mkdir -p "$(dirname "$entry")" "$(dirname "$named_icon")" || return 1
+  if ! cmp -s "$icon" "$named_icon"; then
+    { cp "$icon" "$named_icon.new" && mv -f "$named_icon.new" "$named_icon"; } || { rm -f "$named_icon.new"; return 1; }
+  fi
+  text="[Desktop Entry]
+Type=Application
+Name=Re-ARMed Song Bridge
+Exec=$exec_line
+Icon=$(entry_string "$named_icon")
+Terminal=false
+NoDisplay=true
+StartupWMClass=rearmed-songbridge
+$hidden_key"
+  [ "$(cat "$entry" 2>/dev/null)" = "$text" ] && return 0
+  { printf '%s\n' "$text" > "$entry.new" && mv -f "$entry.new" "$entry"; } || { rm -f "$entry.new"; return 1; }
+  if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q "$(dirname "$entry")"; fi
+}
+
+# An AppImage opened while the menu starts a kept copy: the copy becomes this one (not for the hidden entry, which is
+# no menu's)
+if [ -f "$entry" ] && [ -f "$kept" ] && ! hidden; then keep; fi
+hidden_entry 2>/dev/null
 
 msg=
 if ! command -v python3 >/dev/null 2>&1; then

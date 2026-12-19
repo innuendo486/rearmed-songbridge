@@ -1,15 +1,18 @@
 """The Linux installer on a made-up RS Re-ARMed folder: what it finds, installs, updates and removes (installer.py), as
-the Mac app's tests (app/Tests/SongBridgeAppTests/InstallerTests.swift). No window and no game needed:
+the Mac app's tests (app/Tests/SongBridgeAppTests/InstallerTests.swift), and the desktop entry its launcher
+(rearmed-songbridge) writes. No window and no game needed:
 
     python3 -m unittest discover -s linux/gui -p 'test_*.py'
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 import installer as inst  # noqa: E402
 
 
@@ -283,6 +286,152 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(inst.default_home({"XDG_DATA_HOME": "/d"}), "/d/rs-rearmed")
         self.assertEqual(inst.default_home({"XDG_DATA_HOME": "relative"}),
                          os.path.join(os.path.expanduser("~"), ".local", "share", "rs-rearmed"))
+
+
+class LauncherTests(unittest.TestCase):
+    """The launcher (rearmed-songbridge) and the desktop entry it writes for the window's icon, in a made-up data
+    folder, with a python3 that only notes that it was started in place of the app"""
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="songbridge-launcher-")
+        self.data = os.path.join(self.root, "data")
+        self.entry = os.path.join(self.data, "applications", "rearmed-songbridge.desktop")
+        self.icon = os.path.join(self.data, "icons", "hicolor", "scalable", "apps", "rearmed-songbridge.svg")
+        self.kept = os.path.join(self.data, "rearmed-songbridge", "Re-ARMed_Song_Bridge.AppImage")
+        bin_dir = os.path.join(self.root, "bin")
+        os.makedirs(bin_dir)
+        self.started = os.path.join(self.root, "started")
+        with open(os.path.join(bin_dir, "python3"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s"\n' % self.started)
+        os.chmod(os.path.join(bin_dir, "python3"), 0o755)
+        self.env = dict(os.environ, XDG_DATA_HOME=self.data, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""))
+        self.env.pop("APPIMAGE", None)
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_launcher(self, *args, **env):
+        return subprocess.run([os.path.join(HERE, "rearmed-songbridge"), *args], env=dict(self.env, **env),
+                              capture_output=True, text=True, timeout=30)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_hidden_entry_when_there_is_none(self):
+        r = self.run_launcher()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("app.py", self.read(self.started))
+        entry = self.read(self.entry)
+        self.assertIn("NoDisplay=true\n", entry)
+        self.assertIn("Icon=%s\n" % self.icon, entry, "the icon by its path, which Plasma's taskbar reads as it is")
+        self.assertIn("X-Rearmed-Songbridge-Window-Icon=true\n", entry)
+        self.assertIn("StartupWMClass=rearmed-songbridge\n", entry)
+        self.assertIn('Exec="%s"\n' % os.path.join(HERE, "rearmed-songbridge"), entry)
+        self.assertEqual(self.read(self.icon), self.read(os.path.join(HERE, "icon.svg")))
+        self.assertFalse(os.path.exists(self.entry + ".new"))
+
+    def test_hidden_entry_starts_the_appimage(self):
+        image = os.path.join(self.root, "Re-ARMed_Song_Bridge-x86_64.AppImage")
+        self.write(image, "image")
+        self.run_launcher(APPIMAGE=image)
+        self.assertIn('Exec="%s"\n' % image, self.read(self.entry))
+        self.assertFalse(os.path.exists(self.kept), "a hidden entry keeps no copy")
+
+    def test_hidden_entry_written_again_as_it_changes(self):
+        # one written for an AppImage that is gone, or with the icon by its name in the theme: written again
+        self.write(self.entry, "[Desktop Entry]\nExec=\"/gone.AppImage\"\nIcon=rearmed-songbridge\nNoDisplay=true\n"
+                               "X-Rearmed-Songbridge-Window-Icon=true\n")
+        self.run_launcher()
+        entry = self.read(self.entry)
+        self.assertIn('Exec="%s"\n' % os.path.join(HERE, "rearmed-songbridge"), entry)
+        self.assertIn("Icon=%s\n" % self.icon, entry)
+        before = os.stat(self.entry).st_mtime_ns
+        os.utime(self.entry, ns=(before - 10**9, before - 10**9))
+        self.run_launcher()
+        self.assertEqual(os.stat(self.entry).st_mtime_ns, before - 10**9, "the same text is not written again")
+
+    def test_hidden_entry_without_the_mark_written_again(self):
+        # as 0.4.0's test builds wrote it, with the icon by its name: written again with the path and the mark
+        self.write(self.entry, "[Desktop Entry]\nType=Application\nName=Re-ARMed Song Bridge\nExec=\"/gone.AppImage\"\n"
+                               "Icon=rearmed-songbridge\nTerminal=false\nNoDisplay=true\n"
+                               "StartupWMClass=rearmed-songbridge\n")
+        self.run_launcher()
+        entry = self.read(self.entry)
+        self.assertIn("Icon=%s\n" % self.icon, entry)
+        self.assertIn("X-Rearmed-Songbridge-Window-Icon=true\n", entry)
+
+    def test_icon_path_as_an_entry_string(self):
+        # a backslash in the data folder's path is doubled in Icon=, as a desktop entry's strings have it
+        data = os.path.join(self.root, "da\\ta")
+        self.run_launcher(XDG_DATA_HOME=data)
+        entry = self.read(os.path.join(data, "applications", "rearmed-songbridge.desktop"))
+        self.assertIn("Icon=%s\n" % os.path.join(self.root, "da\\\\ta", "icons", "hicolor", "scalable", "apps",
+                                                  "rearmed-songbridge.svg"), entry)
+
+    def test_an_entry_there_is_left_alone(self):
+        # the user's own, a hidden one too
+        mine = "[Desktop Entry]\nName=mine\nIcon=rearmed-songbridge\nNoDisplay=true\n"
+        self.write(self.entry, mine)
+        self.write(self.icon, "<svg>old</svg>")
+        self.run_launcher()
+        self.assertEqual(self.read(self.entry), mine)
+        self.assertEqual(self.read(self.icon), "<svg>old</svg>")
+
+    def test_a_link_to_an_entry_that_is_gone_is_left_alone(self):
+        os.makedirs(os.path.dirname(self.entry))
+        os.symlink(os.path.join(self.root, "gone.desktop"), self.entry)
+        self.run_launcher()
+        self.assertTrue(os.path.islink(self.entry))
+        self.assertEqual(os.readlink(self.entry), os.path.join(self.root, "gone.desktop"))
+
+    def test_icon_brought_up_to_date(self):
+        self.write(self.icon, "<svg>old</svg>")
+        self.run_launcher()
+        self.assertEqual(self.read(self.icon), self.read(os.path.join(HERE, "icon.svg")))
+
+    def test_hidden_entry_does_not_replace_the_kept_copy(self):
+        # a copy kept by --menu whose entry was taken out by hand: the next start's hidden entry is no menu's
+        self.write(self.kept, "kept")
+        self.write(self.entry, "[Desktop Entry]\nNoDisplay=true\nX-Rearmed-Songbridge-Window-Icon=true\n")
+        image = os.path.join(self.root, "newer.AppImage")
+        self.write(image, "newer")
+        self.run_launcher(APPIMAGE=image)
+        self.assertEqual(self.read(self.kept), "kept")
+
+    def test_menu_replaces_the_hidden_entry(self):
+        self.run_launcher()
+        r = self.run_launcher("--menu")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("NoDisplay", self.read(self.entry))
+        self.assertIn("Categories=Game;Settings;", self.read(self.entry))
+        self.assertIn("Icon=%s\n" % os.path.join(HERE, "icon.svg"), self.read(self.entry))
+        self.run_launcher()
+        self.assertNotIn("NoDisplay", self.read(self.entry), "the menu's entry is not replaced by the hidden one")
+        self.run_launcher("--no-menu")
+        self.assertFalse(os.path.exists(self.entry))
+
+    def test_menu_from_an_appimage_names_the_icon_by_its_path(self):
+        image = os.path.join(self.root, "Re-ARMed_Song_Bridge-x86_64.AppImage")
+        self.write(image, "image")
+        r = self.run_launcher("--menu", APPIMAGE=image)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        entry = self.read(self.entry)
+        self.assertIn('Exec="%s"\n' % self.kept, entry)
+        self.assertIn("Icon=%s\n" % self.icon, entry)
+        self.assertEqual(self.read(self.icon), self.read(os.path.join(HERE, "icon.svg")))
+
+    def test_failure_is_passed_over(self):
+        # a data folder that can't be one (a file in its place): nothing written, and the app starts all the same
+        self.write(os.path.join(self.root, "x"), "")
+        r = self.run_launcher(XDG_DATA_HOME=os.path.join(self.root, "x"))
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("app.py", self.read(self.started))
 
 
 if __name__ == "__main__":
