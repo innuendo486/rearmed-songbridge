@@ -18,8 +18,10 @@ class InstallerTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="songbridge-app-")
         self.home = os.path.join(self.root, "home")
         os.makedirs(self.home)
+        self.machine = inst.MACHINE  # (test_the_other_machines_mod_is_not_installed names others)
 
     def tearDown(self):
+        inst.MACHINE = self.machine
         shutil.rmtree(self.root, ignore_errors=True)
 
     def library(self, version, name="lib"):
@@ -152,6 +154,43 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "mods")))
         self.assertEqual(i.songs_folder, os.path.join(self.home, "learn-play", "game", "dlc"))
         self.assertEqual(i.settings_path, os.path.join(self.home, "songbridge.ini"))
+
+    def test_the_other_machines_mod_is_not_installed(self):
+        def built_for(e_machine, name, version):
+            path = self.library(version, name)
+            with open(path, "rb") as f:
+                data = f.read()
+            with open(path, "wb") as f:
+                f.write(data[:18] + bytes([e_machine, 0]) + data[20:])
+            return path
+
+        self.game()
+        self.game("learn-play")
+        x86_64, arm64 = built_for(0x3E, "x86_64", "1.1.0"), built_for(0xB7, "aarch64", "1.0.0")
+        for machine, right, wrong, text in (
+                ("aarch64", arm64, x86_64, "This app is for x86-64 PCs, and this PC is arm64. To install the mod, "
+                 "download Re-ARMed_Song_Bridge-1.1.0-aarch64.AppImage."),
+                ("x86_64", x86_64, arm64, "This app is for arm64 PCs, and this PC is x86-64. To install the mod, "
+                 "download Re-ARMed_Song_Bridge-1.0.0-x86_64.AppImage.")):
+            inst.MACHINE = machine
+            i = inst.Installer(bundled=right, home=self.home, game_is_running=lambda: False)
+            i.install()
+            self.assertEqual(i.state, inst.INSTALLED)
+            i = inst.Installer(bundled=wrong, home=self.home, game_is_running=lambda: False)
+            i.refresh()
+            self.assertEqual((i.state, i.version), (inst.OTHER_MACHINE, None))
+            i.install()
+            self.assertEqual((i.state, i.message, i.other_machine_text), (inst.OTHER_MACHINE, None, text))
+            for e in ("", "learn-play"):
+                self.assertTrue(inst.same_file(self.installed(e), right))  # the one that works stays
+        inst.MACHINE = "aarch64"  # a home copied from an x86-64 PC, with a newer mod in it that no game here loads
+        i = inst.Installer(bundled=arm64, home=self.home, game_is_running=lambda: False)
+        i.refresh()
+        self.assertEqual((i.state, i.version), (inst.UPDATE_AVAILABLE, "1.1.0"))
+        i.install()
+        self.assertEqual((i.state, i.version), (inst.INSTALLED, "1.0.0"))
+        inst.MACHINE = "arm64"  # (a Mac's name, where the tests run: neither of Linux's two)
+        self.assertIsNone(inst.other_machine(x86_64))
 
     def test_one_game_lacks_it(self):
         self.game()

@@ -7,6 +7,7 @@ $RS_NATIVE_HOME, else $XDG_DATA_HOME/rs-rearmed, else ~/.local/share/rs-rearmed.
 has a game/.
 """
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -15,16 +16,38 @@ FILE_NAME = "songbridge.so"
 VERSION_MARKER = b"songbridge-version:"
 SETTINGS_HEADER = "# Re-ARMed Song Bridge's settings: the game reads them when it starts"
 
-# The states, as the Mac app's
+# The states, as the Mac app's, and OTHER_MACHINE
 NO_REARMED = "noRearmed"                # neither game is installed
 NOT_INSTALLED = "notInstalled"
 INSTALLED = "installed"                 # up to date (version)
 UPDATE_AVAILABLE = "updateAvailable"    # another version is installed, or a game lacks the mod
 NEWER_INSTALLED = "newerInstalled"      # a newer mod than the app's (a newer release or a local build)
 NO_BUNDLED_LIBRARY = "noBundledLibrary"  # the app was run without the mod beside it
+OTHER_MACHINE = "otherMachine"          # the app's mod is for the other machine (other_machine)
 
 # The games RS Re-ARMed runs on Linux, as the Mac app's editions: (name, folder in the home)
 EDITIONS = (("the Mac game", ""), ("Learn & Play", "learn-play"))
+# This machine, as Linux names it (the Mac's is "arm64", where the tests run too)
+MACHINE = platform.machine()
+
+# The machines a mod is built for, by its ELF header's e_machine (byte 18): (Linux's name, what a player reads)
+BUILDS = {0x3E: ("x86_64", "x86-64"), 0xB7: ("aarch64", "arm64")}
+
+
+def other_machine(path):
+    """The names in BUILDS of the machine the mod is for and of this one, when they are two; else None. An app for the
+    other machine may open here (box64 and FEX run x86-64 programs on arm64, and the app is the system's Python's), but
+    the game can't load its mod."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return None
+    built = BUILDS.get(head[18]) if len(head) == 20 and head[:4] == b"\x7fELF" else None
+    here = next((b for b in BUILDS.values() if b[0] == MACHINE), None)
+    return (built, here) if built and here and built != here else None
+
+
 # Their programs' process names: the Mac game's, Learn & Play's
 PROCESSES = ("rs-rearmed", "rs2014_lp")
 
@@ -137,6 +160,13 @@ class Installer:
         return version_of(self.bundled) if self.bundled else None
 
     @property
+    def other_machine_text(self):
+        """What the window says in OTHER_MACHINE: which app this machine needs"""
+        built, here = other_machine(self.bundled)
+        return ("This app is for %s PCs, and this PC is %s. To install the mod, download "
+                "Re-ARMed_Song_Bridge-%s-%s.AppImage." % (built[1], here[1], self.bundled_version, here[0]))
+
+    @property
     def editions(self):
         """The installed games: [(name, folder)], each folder with its game/ and mods/"""
         out = []
@@ -189,6 +219,9 @@ class Installer:
         if not self.bundled or not bundled_version:
             self.state = NO_BUNDLED_LIBRARY
             return
+        if other_machine(self.bundled):
+            self.state = OTHER_MACHINE
+            return
         installed = [p for p in (self.installed_path(f) for _, f in editions) if os.path.isfile(p)]
         if not installed:
             self.state = NOT_INSTALLED
@@ -198,7 +231,8 @@ class Installer:
             return
         versions = [version_of(p) or "unknown" for p in installed]
         # never offered as an update, in either game: it would put the older mod over the newer
-        newer = [v for v in versions if is_newer(v, bundled_version)]
+        # (one for the other machine is not: no game here loads it, as in a home copied from another PC)
+        newer = [v for p, v in zip(installed, versions) if is_newer(v, bundled_version) and not other_machine(p)]
         if newer:
             self.state, self.version = NEWER_INSTALLED, newer[0]
         else:
@@ -206,6 +240,9 @@ class Installer:
 
     def install(self):
         if not self.bundled:
+            return
+        if other_machine(self.bundled):
+            self.refresh()  # (which says so)
             return
         if self.game_is_running():
             self.message = "Quit RS Re-ARMed first."

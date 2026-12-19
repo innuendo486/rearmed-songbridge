@@ -165,6 +165,7 @@ class Window(Gtk.ApplicationWindow):
             inst.UPDATE_AVAILABLE: "Version %s is installed." % v + (" This app has %s." % have if have else ""),
             inst.NEWER_INSTALLED: "A newer version (%s) is installed than this app has" % v + (" (%s)." % have if have else "."),
             inst.NO_BUNDLED_LIBRARY: "This app was built without the mod.",
+            inst.OTHER_MACHINE: i.other_machine_text if s == inst.OTHER_MACHINE else "",
         }
         self.status.set_text(texts[s])
         self.found.set_text("Found in %s: %s" % (short(i.home), ", ".join(i.edition_names)) if i.found else "")
