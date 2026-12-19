@@ -32,19 +32,24 @@ Privacy & Security). Needs RS Re-ARMed 1.14.0 or later.
 
 ### On Linux
 
-RS Re-ARMed's Linux edition (x86-64) runs the Mac game, so there the mod reads PC archives (`*_p.psarc`) and feedpaks
-as it does in the Mac edition.
+RS Re-ARMed's Linux edition (x86-64) runs the Mac game, and Learn & Play beside it, so there each reads the other
+platform's archives and feedpaks as it does on the Mac: the Mac game PC archives (`*_p.psarc`), Learn & Play Mac
+archives (`*_m.psarc`).
 
 1. Download `Re-ARMed_Song_Bridge-<version>-x86_64.AppImage`, make it executable (`chmod +x`, or Allow executing in
    the file's properties) and open it.
-2. Quit RS Re-ARMed and click **Install**. It puts `songbridge.so` into RS Re-ARMed's mods folder
-   (`~/.local/share/rs-rearmed/mods`, or `$RS_NATIVE_HOME/mods`); the game loads it at its next start. **Update** and
-   **Remove** work as on the Mac.
+2. Quit RS Re-ARMed and click **Install**. It puts `songbridge.so` into the mods folder of each game that is installed
+   (`~/.local/share/rs-rearmed/mods` and `.../learn-play/mods`, or the same in `$RS_NATIVE_HOME`); the game loads it
+   at its next start. **Update** and **Remove** work as on the Mac.
 
 The app uses the system's Python 3 with GTK 3 (PyGObject), as RS Re-ARMed's installer does; a desktop has them.
 `Re-ARMed_Song_Bridge-<version>-x86_64.AppImage --menu` adds it to the applications menu (`--no-menu` takes it out).
-The settings are in `~/.local/share/rs-rearmed/songbridge.ini`, and what is kept of feedpaks in
-`~/.cache/rs-rearmed/songbridge`. Needs RS Re-ARMed 1.23.0 or later, its first release with the Linux edition.
+The settings are in `~/.local/share/rs-rearmed/songbridge.ini`, one file for both games, and what is kept of feedpaks
+in `~/.cache/rs-rearmed/songbridge`. Needs RS Re-ARMed 1.23.0 or later, its first release with the Linux edition;
+Learn & Play on Linux needs 1.24.0 or later. To share one game's songs with the other, link its `dlc` into a folder of
+the other's, as above:
+
+    ln -s ~/.local/share/rs-rearmed/game/dlc ~/.local/share/rs-rearmed/learn-play/game/dlc/mac-edition
 
 ## Feedpaks (experimental)
 
@@ -118,9 +123,9 @@ On GitHub, every push and pull request builds the Mac and Linux versions and run
 of that tag with the Mac's zip, the Linux AppImage and `songbridge.so`; write its notes and publish it on GitHub.
 
 On Linux (x86-64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's headers), and
-`--install` puts it into `~/.local/share/rs-rearmed/mods`. What macOS has and Linux has not is in `linux/`: the
-CommonCrypto calls and `mergesort` (`linux/compat.c`, behind `linux/compat`), the installer app (`linux/gui`, Python
-and GTK 3), and the scripts:
+`--install` puts it into `~/.local/share/rs-rearmed/mods` and `.../learn-play/mods`, for each game installed. What
+macOS has and Linux has not is in `linux/`: the CommonCrypto calls and `mergesort` (`linux/compat.c`, behind
+`linux/compat`), the installer app (`linux/gui`, Python and GTK 3), and the scripts:
 
     linux/container-build.sh         # build/songbridge.so and the AppImage, built on Ubuntu 22.04 (podman or docker)
     linux/container-build.sh --test  # the same after linux/test.sh in that container
