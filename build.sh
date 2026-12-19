@@ -15,10 +15,10 @@ runtime=$rearmed/tools/ws7/recomp/runtime
 [ -f "$runtime/rc_file.h" ] || { echo "set RS_REARMED: no $runtime/rc_file.h" >&2; exit 1; }
 out=$here/build
 mkdir -p "$out"
-# On Linux (x86-64, RS Re-ARMed's Linux edition: the Mac game, so the Mac edition's archives), what macOS has and
-# Linux has not is in linux/ (CommonCrypto: linux/compat.c behind linux/compat), and the album art is read by
-# stb_image (vendor/stb). The library keeps its names to itself: RS Re-ARMed loads mods into one namespace there,
-# where another mod's (rearmed-mods' own CommonCrypto) would otherwise stand in for the mod's.
+# On Linux (x86-64, RS Re-ARMed's Linux edition: the Mac game, and Learn & Play, each reading the other's archives as
+# on the Mac), what macOS has and Linux has not is in linux/ (CommonCrypto: linux/compat.c behind linux/compat), and
+# the album art is read by stb_image (vendor/stb). The library keeps its names to itself: RS Re-ARMed loads mods into
+# one namespace there, where another mod's (rearmed-mods' own CommonCrypto) would otherwise stand in for the mod's.
 case $(uname -s) in
 Linux)
   linux=1
@@ -136,7 +136,7 @@ echo "$out/$lib"
 if [ "${1:-}" = --install ]; then
   if [ $linux = 1 ]; then
     home=${RS_NATIVE_HOME:-"${XDG_DATA_HOME:-$HOME/.local/share}/rs-rearmed"}
-    if pgrep -x rs-rearmed >/dev/null; then echo "quit the game first" >&2; exit 1; fi
+    if pgrep -x rs-rearmed >/dev/null || pgrep -x rs2014_lp >/dev/null; then echo "quit the game first" >&2; exit 1; fi
   else
     home=${RS_NATIVE_HOME:-"$HOME/Library/Application Support/RS Re-ARMed"}
     if pgrep -xq Rocksmith2014 || pgrep -xq rs2014_lp; then echo "quit the game first" >&2; exit 1; fi
