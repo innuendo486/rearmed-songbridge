@@ -1,5 +1,5 @@
 #!/bin/sh
-# ./build.sh            build/songbridge.dylib (on Linux, x86-64: build/songbridge.so)
+# ./build.sh            build/songbridge.dylib (on Linux, x86-64 or arm64: build/songbridge.so)
 # ./build.sh --install  also copy it into RS Re-ARMed's mods folders (quit the game first)
 # ./build.sh --test     run the tests instead (arguments after it go to tests/run_tests.py)
 # ./build.sh --test-varc  the archive assembler's tests (arguments after it go to tests/run_varc_test.py)
@@ -15,14 +15,18 @@ runtime=$rearmed/tools/ws7/recomp/runtime
 [ -f "$runtime/rc_file.h" ] || { echo "set RS_REARMED: no $runtime/rc_file.h" >&2; exit 1; }
 out=$here/build
 mkdir -p "$out"
-# On Linux (x86-64, RS Re-ARMed's Linux edition: the Mac game, and Learn & Play, each reading the other's archives as
-# on the Mac), what macOS has and Linux has not is in linux/ (CommonCrypto: linux/compat.c behind linux/compat), and
-# the album art is read by stb_image (vendor/stb). The library keeps its names to itself: RS Re-ARMed loads mods into
-# one namespace there, where another mod's (rearmed-mods' own CommonCrypto) would otherwise stand in for the mod's.
+# On Linux (RS Re-ARMed's Linux edition, x86-64 or arm64: the Mac game, and Learn & Play, each reading the other's
+# archives as on the Mac), what macOS has and Linux has not is in linux/ (CommonCrypto: linux/compat.c behind
+# linux/compat), and the album art is read by stb_image (vendor/stb). The library keeps its names to itself: RS
+# Re-ARMed loads mods into one namespace there, where another mod's (rearmed-mods' own CommonCrypto) would otherwise
+# stand in for the mod's. Plain char is signed on x86-64 and on the Mac's arm64, which the sources are written and
+# tested for, and unsigned on arm64 Linux, where RS Re-ARMed builds both games with -fsigned-char: so is the mod.
 case $(uname -s) in
 Linux)
   linux=1
+  machine=$(${CC:-cc} -dumpmachine | cut -d- -f1)
   base="${CC:-cc} -fPIC"
+  [ "$machine" != aarch64 ] || base="$base -fsigned-char"
   cc="$base -Wall -Wextra -Wno-unknown-pragmas -include $here/linux/compat/sb_linux.h -I$here/linux/compat -I$here/src -I$runtime"
   compat="$here/linux/compat.c"
   syslibs="-lz -lm -pthread"
