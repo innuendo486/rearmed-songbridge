@@ -31,11 +31,12 @@ class InstallerTests(unittest.TestCase):
             f.write(data)
         return path
 
-    def game(self):
-        os.makedirs(os.path.join(self.home, "game", "dlc"), exist_ok=True)
+    def game(self, edition=""):
+        """A game's folder: "" the Mac game's (the home), "learn-play" Learn & Play's"""
+        os.makedirs(os.path.join(self.home, edition, "game", "dlc"), exist_ok=True)
 
-    def installed(self):
-        return os.path.join(self.home, "mods", "songbridge.so")
+    def installed(self, edition=""):
+        return os.path.join(self.home, edition, "mods", "songbridge.so")
 
     def make(self, version="1.2.3", name="lib", running=False, bundled=True):
         return inst.Installer(bundled=self.library(version, name) if bundled else "", home=self.home,
@@ -105,9 +106,10 @@ class InstallerTests(unittest.TestCase):
         i = self.make()
         i.refresh()
         self.assertEqual(i.state, inst.NOT_INSTALLED)
+        self.assertEqual(i.edition_names, ["the Mac game"])
         i.install()
         self.assertEqual((i.state, i.version), (inst.INSTALLED, "1.2.3"))
-        self.assertEqual(i.message, "Installed. Start RS Re-ARMed to use it.")
+        self.assertEqual(i.message, "Installed for the Mac game. Start RS Re-ARMed to use it.")
         self.assertTrue(inst.same_file(self.installed(), i.bundled))
         self.assertTrue(os.access(self.installed(), os.X_OK))
         self.assertFalse(os.path.exists(self.installed() + ".new"))
@@ -116,6 +118,84 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(i.state, inst.NOT_INSTALLED)
         self.assertFalse(os.path.exists(self.installed()))
         self.assertTrue(os.path.isdir(os.path.join(self.home, "game", "dlc")))  # the songs stay
+        self.assertFalse(os.path.exists(os.path.join(self.home, "learn-play")))  # Learn & Play's is never made
+
+    def test_install_into_both_games_then_remove(self):
+        self.game()
+        self.game("learn-play")
+        i = self.make()
+        i.refresh()
+        self.assertEqual(i.state, inst.NOT_INSTALLED)
+        self.assertEqual(i.edition_names, ["the Mac game", "Learn & Play"])
+        i.install()
+        self.assertEqual((i.state, i.version), (inst.INSTALLED, "1.2.3"))
+        self.assertEqual(i.message, "Installed for the Mac game and Learn & Play. Start RS Re-ARMed to use it.")
+        for e in ("", "learn-play"):
+            self.assertTrue(inst.same_file(self.installed(e), i.bundled))
+            self.assertTrue(os.access(self.installed(e), os.X_OK))
+            self.assertFalse(os.path.exists(self.installed(e) + ".new"))
+        self.assertEqual(i.songs_folder, os.path.join(self.home, "game", "dlc"))  # the Mac game's, when it is there
+        self.assertEqual(i.settings_path, os.path.join(self.home, "songbridge.ini"))  # one for both
+        i.uninstall()
+        self.assertEqual(i.state, inst.NOT_INSTALLED)
+        self.assertFalse(os.path.exists(self.installed()) or os.path.exists(self.installed("learn-play")))
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "learn-play", "game", "dlc")))  # the songs stay
+
+    def test_only_learn_and_play(self):
+        self.game("learn-play")
+        i = self.make("1.0.0")
+        i.install()
+        self.assertEqual((i.state, i.version), (inst.INSTALLED, "1.0.0"))
+        self.assertEqual(i.edition_names, ["Learn & Play"])
+        self.assertEqual(i.message, "Installed for Learn & Play. Start RS Re-ARMed to use it.")
+        self.assertFalse(os.path.exists(self.installed()))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "mods")))
+        self.assertEqual(i.songs_folder, os.path.join(self.home, "learn-play", "game", "dlc"))
+        self.assertEqual(i.settings_path, os.path.join(self.home, "songbridge.ini"))
+
+    def test_one_game_lacks_it(self):
+        self.game()
+        i = self.make("2.0.0")
+        i.install()
+        self.game("learn-play")  # installed afterwards
+        i.refresh()
+        self.assertEqual((i.state, i.version), (inst.UPDATE_AVAILABLE, "2.0.0"))
+        i.install()
+        self.assertEqual((i.state, i.version), (inst.INSTALLED, "2.0.0"))
+        self.assertTrue(inst.same_file(self.installed("learn-play"), i.bundled))
+
+    def test_newer_in_one_game(self):
+        self.game()
+        self.game("learn-play")
+        self.make("1.0.0", "old").install()
+        new = self.make("1.10.0", "new")
+        new.install()
+        os.makedirs(os.path.dirname(self.installed()), exist_ok=True)
+        shutil.copyfile(self.library("1.0.0", "old"), self.installed())  # the Mac game's put back to the older
+        new.refresh()
+        self.assertEqual((new.state, new.version), (inst.UPDATE_AVAILABLE, "1.0.0"))
+        old = self.make("1.0.0", "old")
+        old.refresh()
+        self.assertEqual((old.state, old.version), (inst.NEWER_INSTALLED, "1.10.0"))  # Learn & Play's is newer
+
+    def test_game_running(self):
+        ran = []
+
+        class Done:
+            def __init__(self, code):
+                self.returncode = code
+
+        def run(args, **_kw):
+            ran.append(args[-1])
+            return Done(0 if args[-1] == "rs2014_lp" else 1)
+
+        real = inst.subprocess.run
+        inst.subprocess.run = run
+        try:
+            self.assertTrue(inst.game_running())  # Learn & Play's program counts as the game
+        finally:
+            inst.subprocess.run = real
+        self.assertEqual(ran, ["rs-rearmed", "rs2014_lp"])
 
     def test_update_and_newer(self):
         self.game()

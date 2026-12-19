@@ -36,7 +36,7 @@ case "${1:-}" in
 [Desktop Entry]
 Type=Application
 Name=Re-ARMed Song Bridge
-Comment=Install the Song Bridge mod: RS Re-ARMed plays PC songs and feedpak packages
+Comment=Install the Song Bridge mod: RS Re-ARMed plays the other platform's songs and feedpak packages
 Exec=$exec_line
 Icon=$icon_line
 Terminal=false

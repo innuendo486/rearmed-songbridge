@@ -57,7 +57,7 @@ cat > "$app/rearmed-songbridge.desktop" <<END
 [Desktop Entry]
 Type=Application
 Name=Re-ARMed Song Bridge
-Comment=Install the Song Bridge mod: RS Re-ARMed plays PC songs and feedpak packages
+Comment=Install the Song Bridge mod: RS Re-ARMed plays the other platform's songs and feedpak packages
 Exec=rearmed-songbridge
 Icon=rearmed-songbridge
 Terminal=false
