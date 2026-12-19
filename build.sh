@@ -8,12 +8,13 @@
 # ./build.sh --test-cache the size cache's test
 # ./build.sh --test-names --pak FILE  a feedpak of an archive's song, by artist and title (tests/run_names_test.py)
 # RS_REARMED: the rs-rearmed checkout with tools/ws7/recomp/runtime/rc_file.h
+# SB_OUT: the folder the build goes to (default build/; linux/container-build.sh aarch64 gives build/aarch64)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 rearmed=${RS_REARMED:-$HOME/src/rs-rearmed}
 runtime=$rearmed/tools/ws7/recomp/runtime
 [ -f "$runtime/rc_file.h" ] || { echo "set RS_REARMED: no $runtime/rc_file.h" >&2; exit 1; }
-out=$here/build
+out=${SB_OUT:-$here/build}
 mkdir -p "$out"
 # On Linux (RS Re-ARMed's Linux edition, x86-64 or arm64: the Mac game, and Learn & Play, each reading the other's
 # archives as on the Mac), what macOS has and Linux has not is in linux/ (CommonCrypto: linux/compat.c behind
