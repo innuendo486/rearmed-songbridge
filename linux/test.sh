@@ -24,7 +24,7 @@ echo "== linux/compat"
 signed=
 [ "$(${CC:-cc} -dumpmachine | cut -d- -f1)" != aarch64 ] || signed=-fsigned-char
 ${CC:-cc} $signed -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -include linux/compat/sb_linux.h -Ilinux/compat \
-  linux/test_compat.c linux/compat.c -o "$out/test_compat"
+  linux/test_compat.c linux/compat.c -pthread -o "$out/test_compat"
 "$out/test_compat"
 
 echo "== the installer app"

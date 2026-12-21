@@ -1,6 +1,6 @@
 // What the mod takes from macOS that Linux has not got, behind the headers of linux/compat: CommonCrypto's AES, MD5
 // and SHA-256, and the C library's mergesort. Written here so that the mod needs no library a system might not have.
-// (The AES and SHA-256 are the code rearmed-mods' Linux build has for its own.)
+// (The SHA-256 is the code rearmed-mods' Linux build has for its own, and the AES was.)
 #include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -153,12 +153,31 @@ unsigned char *CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// AES (FIPS 197), a byte at a time: the mod's uses are an archive's table of contents and a song's notes
+// AES (FIPS 197): the mod's uses are an archive's table of contents and a song's notes, many of them a block a call
+// (the streams around it are the callers'). With the processor's AES instructions where it has them (AES-NI on x86-64,
+// the ARMv8 Cryptography Extension on arm64), else a column at a time from tables; each thread keeps the round keys
+// of the last few keys it was given, so that a call of one block does not make them again.
 // ------------------------------------------------------------------------------------------------
+#if defined(__x86_64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <cpuid.h>
+#include <immintrin.h>
+#define SB_AESNI 1
+#elif defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#include <sys/auxv.h>
+#define SB_ARMV8 1
+#endif
+
 static uint8_t g_sbox[256], g_inverse[256];
+// A byte's part of its column after a round, by its row: SubBytes and MixColumns (g_te), InvSubBytes and
+// InvMixColumns (g_td). A column is a word with row 0 in its low byte, as the block's bytes are on a little-endian CPU.
+static uint32_t g_te[4][256], g_td[4][256];
+static const char *g_hardware;  // the processor's instructions the rounds can use, or 0
+static int g_use_hardware;
 static pthread_once_t g_tables_once = PTHREAD_ONCE_INIT;
 
 static uint8_t rotl8(uint8_t x, int n) { return (uint8_t)(x << n | x >> (8 - n)); }
+static uint32_t rotl32(uint32_t x, int n) { return n ? x << n | x >> (32 - n) : x; }
 static uint8_t xtime(uint8_t x) { return (uint8_t)(x << 1 ^ (x & 0x80 ? 0x1b : 0)); }
 static uint8_t gmul(uint8_t a, uint8_t b) {
   uint8_t r = 0;
@@ -167,7 +186,8 @@ static uint8_t gmul(uint8_t a, uint8_t b) {
   return r;
 }
 
-// The substitution box from its definition: the inverse in the field, then the affine map
+// The substitution box from its definition (the inverse in the field, then the affine map), the tables from it, and
+// what the processor has
 static void make_tables(void) {
   uint8_t p = 1, q = 1;
   do {
@@ -178,96 +198,201 @@ static void make_tables(void) {
   } while (p != 1);
   g_sbox[0] = 0x63;
   for (int i = 0; i < 256; i++) g_inverse[g_sbox[i]] = (uint8_t)i;
+  for (int i = 0; i < 256; i++) {
+    uint8_t s = g_sbox[i], v = g_inverse[i];
+    uint32_t e = (uint32_t)xtime(s) | (uint32_t)s << 8 | (uint32_t)s << 16 | (uint32_t)(xtime(s) ^ s) << 24;
+    uint32_t d = (uint32_t)gmul(v, 14) | (uint32_t)gmul(v, 9) << 8 | (uint32_t)gmul(v, 13) << 16 | (uint32_t)gmul(v, 11) << 24;
+    for (int r = 0; r < 4; r++) g_te[r][i] = rotl32(e, 8 * r), g_td[r][i] = rotl32(d, 8 * r);
+  }
+#if SB_AESNI
+  unsigned a, b, c, d;
+  if (__get_cpuid(1, &a, &b, &c, &d) && (c & bit_AES)) g_hardware = "AES-NI";
+#elif SB_ARMV8
+  if (getauxval(AT_HWCAP) & (1u << 3)) g_hardware = "ARMv8";  // HWCAP_AES
+#endif
+  g_use_hardware = g_hardware != 0;
 }
 
 typedef struct {
-  uint8_t round_key[240];
+  // The round keys, and the inverse cipher's in the order it takes them (FIPS 197's equivalent inverse cipher: all
+  // but the first and last through InvMixColumns), as columns; in memory, the bytes the AES instructions take
+  uint32_t ek[60], dk[60];
   int rounds;
 } aes_key;
 
-static int aes_set_key(aes_key *k, const uint8_t *key, size_t length) {
-  if (length != 16 && length != 24 && length != 32) return -1;
-  pthread_once(&g_tables_once, make_tables);
-  int nk = (int)length / 4;
+static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24); }
+static uint32_t sub_word(uint32_t w) {
+  return (uint32_t)g_sbox[w & 0xff] | (uint32_t)g_sbox[w >> 8 & 0xff] << 8 | (uint32_t)g_sbox[w >> 16 & 0xff] << 16 |
+         (uint32_t)g_sbox[w >> 24] << 24;
+}
+
+static void aes_set_key(aes_key *k, const uint8_t *key, size_t length) {
+  int nk = (int)length / 4, last = 4 * (nk + 6);
   k->rounds = nk + 6;
-  memcpy(k->round_key, key, length);
+  for (int i = 0; i < nk; i++) k->ek[i] = le32(key + 4 * i);
   uint8_t rcon = 1;
-  for (int i = nk; i < 4 * (k->rounds + 1); i++) {
-    uint8_t t[4];
-    memcpy(t, k->round_key + 4 * (i - 1), 4);
+  for (int i = nk; i < last + 4; i++) {
+    uint32_t t = k->ek[i - 1];
     if (i % nk == 0) {
-      uint8_t first = t[0];
-      t[0] = g_sbox[t[1]] ^ rcon, t[1] = g_sbox[t[2]], t[2] = g_sbox[t[3]], t[3] = g_sbox[first];
+      t = sub_word(rotl32(t, 24)) ^ rcon;  // RotWord: byte 1 into row 0
       rcon = xtime(rcon);
     } else if (nk > 6 && i % nk == 4) {
-      for (int b = 0; b < 4; b++) t[b] = g_sbox[t[b]];
+      t = sub_word(t);
     }
-    for (int b = 0; b < 4; b++) k->round_key[4 * i + b] = k->round_key[4 * (i - nk) + b] ^ t[b];
+    k->ek[i] = k->ek[i - nk] ^ t;
   }
-  return 0;
+  for (int r = 0; r <= k->rounds; r++)
+    for (int c = 0; c < 4; c++) {
+      uint32_t w = k->ek[last - 4 * r + c];
+      if (r && r < k->rounds)  // InvMixColumns alone: the table's, its InvSubBytes undone by the S-box first
+        w = g_td[0][g_sbox[w & 0xff]] ^ g_td[1][g_sbox[w >> 8 & 0xff]] ^ g_td[2][g_sbox[w >> 16 & 0xff]] ^
+            g_td[3][g_sbox[w >> 24]];
+      k->dk[4 * r + c] = w;
+    }
 }
 
-// The state is 4 columns of 4 bytes, in the order of the block's bytes: byte 4c + r is row r of column c
-static void aes_encrypt(const aes_key *k, const uint8_t in[16], uint8_t out[16]) {
-  uint8_t s[16], t[16];
-  for (int i = 0; i < 16; i++) s[i] = in[i] ^ k->round_key[i];
-  for (int round = 1; round <= k->rounds; round++) {
-    for (int c = 0; c < 4; c++)
-      for (int r = 0; r < 4; r++) t[4 * c + r] = g_sbox[s[4 * ((c + r) & 3) + r]];
-    for (int c = 0; c < 4; c++) {
-      const uint8_t *a = t + 4 * c;
-      uint8_t *o = s + 4 * c;
-      if (round == k->rounds) {
-        memcpy(o, a, 4);
-        continue;
-      }
-      o[0] = xtime(a[0]) ^ xtime(a[1]) ^ a[1] ^ a[2] ^ a[3];
-      o[1] = a[0] ^ xtime(a[1]) ^ xtime(a[2]) ^ a[2] ^ a[3];
-      o[2] = a[0] ^ a[1] ^ xtime(a[2]) ^ xtime(a[3]) ^ a[3];
-      o[3] = xtime(a[0]) ^ a[0] ^ a[1] ^ a[2] ^ xtime(a[3]);
+// The rounds a column at a time, a block at a time: up is 1 for ShiftRows (encrypting), 3 for InvShiftRows (the
+// column each row's byte comes from), a constant in each of the two copies the compiler makes
+static inline __attribute__((always_inline)) void aes_rounds(const uint32_t *rk0, int rounds, const uint32_t t[4][256],
+                                                             const uint8_t *box, int up, const uint8_t *in,
+                                                             uint8_t *out, size_t n) {
+  for (size_t at = 0; at < n; at += 16) {
+    const uint32_t *rk = rk0;
+    uint32_t s[4], u[4];
+    for (int c = 0; c < 4; c++) s[c] = le32(in + at + 4 * c) ^ rk[c];
+    for (int round = 1; round < rounds; round++) {
+      rk += 4;
+      for (int c = 0; c < 4; c++)
+        u[c] = t[0][s[c] & 0xff] ^ t[1][s[(c + up) & 3] >> 8 & 0xff] ^ t[2][s[(c + 2 * up) & 3] >> 16 & 0xff] ^
+               t[3][s[(c + 3 * up) & 3] >> 24] ^ rk[c];
+      for (int c = 0; c < 4; c++) s[c] = u[c];
     }
-    for (int i = 0; i < 16; i++) s[i] ^= k->round_key[16 * round + i];
+    rk += 4;
+    for (int c = 0; c < 4; c++)
+      put_le32(out + at + 4 * c, ((uint32_t)box[s[c] & 0xff] | (uint32_t)box[s[(c + up) & 3] >> 8 & 0xff] << 8 |
+                                  (uint32_t)box[s[(c + 2 * up) & 3] >> 16 & 0xff] << 16 |
+                                  (uint32_t)box[s[(c + 3 * up) & 3] >> 24] << 24) ^ rk[c]);
   }
-  memcpy(out, s, 16);
 }
 
-static void aes_decrypt(const aes_key *k, const uint8_t in[16], uint8_t out[16]) {
-  uint8_t s[16], t[16];
-  for (int i = 0; i < 16; i++) s[i] = in[i] ^ k->round_key[16 * k->rounds + i];
-  for (int round = k->rounds - 1; round >= 0; round--) {
-    for (int c = 0; c < 4; c++)
-      for (int r = 0; r < 4; r++) t[4 * c + r] = g_inverse[s[4 * ((c - r) & 3) + r]];
-    for (int i = 0; i < 16; i++) t[i] ^= k->round_key[16 * round + i];
-    for (int c = 0; c < 4; c++) {
-      const uint8_t *a = t + 4 * c;
-      uint8_t *o = s + 4 * c;
-      if (!round) {
-        memcpy(o, a, 4);
-        continue;
-      }
-      o[0] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
-      o[1] = gmul(a[0], 9) ^ gmul(a[1], 14) ^ gmul(a[2], 11) ^ gmul(a[3], 13);
-      o[2] = gmul(a[0], 13) ^ gmul(a[1], 9) ^ gmul(a[2], 14) ^ gmul(a[3], 11);
-      o[3] = gmul(a[0], 11) ^ gmul(a[1], 13) ^ gmul(a[2], 9) ^ gmul(a[3], 14);
+static void aes_blocks(const aes_key *k, int decrypt, const uint8_t *in, uint8_t *out, size_t n) {
+  if (decrypt) aes_rounds(k->dk, k->rounds, (const uint32_t(*)[256])g_td, g_inverse, 3, in, out, n);
+  else aes_rounds(k->ek, k->rounds, (const uint32_t(*)[256])g_te, g_sbox, 1, in, out, n);
+}
+
+// With the AES instructions: four blocks at once where out does not lie inside in past its start (as a block at a time,
+// each block read before it is written), the rest one by one
+#if SB_AESNI
+#define SB_HW_ROUND(s, key) (decrypt ? _mm_aesdec_si128(s, key) : _mm_aesenc_si128(s, key))
+#define SB_HW_LAST(s, key) (decrypt ? _mm_aesdeclast_si128(s, key) : _mm_aesenclast_si128(s, key))
+__attribute__((target("aes,sse2"))) static void aes_blocks_hw(const aes_key *k, int decrypt, const uint8_t *in,
+                                                               uint8_t *out, size_t n) {
+  const uint8_t *keys = (const uint8_t *)(decrypt ? k->dk : k->ek);
+  __m128i rk[15];
+  int nr = k->rounds;
+  for (int r = 0; r <= nr; r++) rk[r] = _mm_loadu_si128((const __m128i *)(keys + 16 * r));
+  size_t at = 0;
+  if (out <= in || out >= in + n)
+    for (; at + 64 <= n; at += 64) {
+      __m128i a = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + at)), rk[0]);
+      __m128i b = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + at + 16)), rk[0]);
+      __m128i c = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + at + 32)), rk[0]);
+      __m128i d = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + at + 48)), rk[0]);
+      for (int r = 1; r < nr; r++)
+        a = SB_HW_ROUND(a, rk[r]), b = SB_HW_ROUND(b, rk[r]), c = SB_HW_ROUND(c, rk[r]), d = SB_HW_ROUND(d, rk[r]);
+      _mm_storeu_si128((__m128i *)(out + at), SB_HW_LAST(a, rk[nr]));
+      _mm_storeu_si128((__m128i *)(out + at + 16), SB_HW_LAST(b, rk[nr]));
+      _mm_storeu_si128((__m128i *)(out + at + 32), SB_HW_LAST(c, rk[nr]));
+      _mm_storeu_si128((__m128i *)(out + at + 48), SB_HW_LAST(d, rk[nr]));
     }
+  for (; at < n; at += 16) {
+    __m128i a = _mm_xor_si128(_mm_loadu_si128((const __m128i *)(in + at)), rk[0]);
+    for (int r = 1; r < nr; r++) a = SB_HW_ROUND(a, rk[r]);
+    _mm_storeu_si128((__m128i *)(out + at), SB_HW_LAST(a, rk[nr]));
   }
-  memcpy(out, s, 16);
+}
+#elif SB_ARMV8
+// AESE and AESD add the round key first, and their MixColumns comes on its own: the last key is added after them
+#define SB_HW_ROUND(s, key) (decrypt ? vaesimcq_u8(vaesdq_u8(s, key)) : vaesmcq_u8(vaeseq_u8(s, key)))
+#define SB_HW_LAST(s, key) (decrypt ? vaesdq_u8(s, key) : vaeseq_u8(s, key))
+#ifdef __clang__
+__attribute__((target("aes")))
+#else
+__attribute__((target("+crypto")))
+#endif
+static void aes_blocks_hw(const aes_key *k, int decrypt, const uint8_t *in, uint8_t *out, size_t n) {
+  const uint8_t *keys = (const uint8_t *)(decrypt ? k->dk : k->ek);
+  uint8x16_t rk[15];
+  int nr = k->rounds;
+  for (int r = 0; r <= nr; r++) rk[r] = vld1q_u8(keys + 16 * r);
+  size_t at = 0;
+  if (out <= in || out >= in + n)
+    for (; at + 64 <= n; at += 64) {
+      uint8x16_t a = vld1q_u8(in + at), b = vld1q_u8(in + at + 16), c = vld1q_u8(in + at + 32), d = vld1q_u8(in + at + 48);
+      for (int r = 0; r < nr - 1; r++)
+        a = SB_HW_ROUND(a, rk[r]), b = SB_HW_ROUND(b, rk[r]), c = SB_HW_ROUND(c, rk[r]), d = SB_HW_ROUND(d, rk[r]);
+      vst1q_u8(out + at, veorq_u8(SB_HW_LAST(a, rk[nr - 1]), rk[nr]));
+      vst1q_u8(out + at + 16, veorq_u8(SB_HW_LAST(b, rk[nr - 1]), rk[nr]));
+      vst1q_u8(out + at + 32, veorq_u8(SB_HW_LAST(c, rk[nr - 1]), rk[nr]));
+      vst1q_u8(out + at + 48, veorq_u8(SB_HW_LAST(d, rk[nr - 1]), rk[nr]));
+    }
+  for (; at < n; at += 16) {
+    uint8x16_t a = vld1q_u8(in + at);
+    for (int r = 0; r < nr - 1; r++) a = SB_HW_ROUND(a, rk[r]);
+    vst1q_u8(out + at, veorq_u8(SB_HW_LAST(a, rk[nr - 1]), rk[nr]));
+  }
+}
+#endif
+
+// The round keys of key, made once for each of the last four keys this thread has given, or 0 for a length AES has not
+#define SB_KEYS_KEPT 4
+static __thread struct {
+  struct {
+    uint8_t key[32];
+    size_t length;  // 0: none yet
+    aes_key k;
+  } kept[SB_KEYS_KEPT];
+  unsigned last, next;
+} t_keys;
+
+static const aes_key *aes_key_for(const uint8_t *key, size_t length) {
+  if (length != 16 && length != 24 && length != 32) return 0;
+  for (unsigned i = 0, at = t_keys.last; i < SB_KEYS_KEPT; i++, at = (at + 1) % SB_KEYS_KEPT)
+    if (t_keys.kept[at].length == length && !memcmp(t_keys.kept[at].key, key, length)) {
+      t_keys.last = at;
+      return &t_keys.kept[at].k;
+    }
+  pthread_once(&g_tables_once, make_tables);
+  unsigned at = t_keys.next++ % SB_KEYS_KEPT;
+  memcpy(t_keys.kept[at].key, key, length);
+  t_keys.kept[at].length = length;
+  aes_set_key(&t_keys.kept[at].k, key, length);
+  t_keys.last = at;
+  return &t_keys.kept[at].k;
+}
+
+// For linux/test_compat.c, which tries both: the AES instructions used where the processor has them (hardware 1) or
+// not (0); the name of those used, or 0 for none
+const char *sb_compat_aes(int hardware) {
+  pthread_once(&g_tables_once, make_tables);
+  g_use_hardware = hardware && g_hardware;
+  return g_use_hardware ? g_hardware : 0;
 }
 
 // Whole blocks, each on its own (ECB), with no padding: the one form the mod uses this call in.
 CCCryptorStatus CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, const void *key, size_t key_length, const void *iv,
                         const void *in, size_t in_length, void *out, size_t out_room, size_t *moved) {
   (void)iv;
-  aes_key k;
   if (alg != kCCAlgorithmAES || options != kCCOptionECBMode || op > kCCDecrypt) return kCCUnimplemented;
-  if (in_length % 16 || aes_set_key(&k, key, key_length)) return kCCParamError;
+  const aes_key *k = in_length % 16 ? 0 : aes_key_for(key, key_length);
+  if (!k) return kCCParamError;
   if (out_room < in_length) return kCCBufferTooSmall;
-  for (size_t at = 0; at < in_length; at += 16) {
-    uint8_t block[16];  // in and out may be one buffer
-    memcpy(block, (const uint8_t *)in + at, 16);
-    if (op == kCCEncrypt) aes_encrypt(&k, block, (uint8_t *)out + at);
-    else aes_decrypt(&k, block, (uint8_t *)out + at);
-  }
+#if SB_AESNI || SB_ARMV8
+  if (g_use_hardware) aes_blocks_hw(k, op == kCCDecrypt, in, out, in_length);
+  else
+#endif
+    aes_blocks(k, op == kCCDecrypt, in, out, in_length);
   if (moved) *moved = in_length;
   return kCCSuccess;
 }
