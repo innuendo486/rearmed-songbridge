@@ -119,10 +119,11 @@ Needs an RS Re-ARMed with the file provider interface (`rc_file.h`).
 
 `VERSION` is the mod's version: it is in the library, where the installer reads it.
 
-On GitHub, every push and pull request builds the Mac and Linux versions and runs the tests that need no game
-(`.github/workflows/build.yml`). A release: set `VERSION`, push the commit to main, then a tag `v<VERSION>`
-(`git tag v0.4.0 && git push origin v0.4.0`). `release.yml` builds and tests both again and makes a draft release
-of that tag with the Mac's zip, the Linux AppImage and `songbridge.so`; write its notes and publish it on GitHub.
+On GitHub, every push and pull request builds the Mac and Linux versions (x86-64 and arm64) and runs the tests that
+need no game (`.github/workflows/build.yml`). A release: set `VERSION`, push the commit to main, then a tag `v<VERSION>`
+(`git tag v0.4.0 && git push origin v0.4.0`). `release.yml` builds and tests them again and makes a draft release
+of that tag with the Mac's zip, the x86-64 Linux AppImage and `songbridge.so`, and the arm64 AppImage and
+`songbridge-aarch64.so` (a beta); write its notes and publish it on GitHub.
 
 On Linux (x86-64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's headers), and
 `--install` puts it into `~/.local/share/rs-rearmed/mods` and `.../learn-play/mods`, for each game installed. What
