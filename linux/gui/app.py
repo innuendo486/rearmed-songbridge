@@ -162,6 +162,7 @@ class Window(Gtk.ApplicationWindow):
             inst.NO_REARMED: "RS Re-ARMed is not installed (no game in %s)." % short(i.home),
             inst.NOT_INSTALLED: "Not installed." + (" This app has %s." % have if have else ""),
             inst.INSTALLED: "Installed, version %s." % v,
+            inst.PARTLY_INSTALLED: i.partly_installed_text if s == inst.PARTLY_INSTALLED else "",
             inst.UPDATE_AVAILABLE: "Version %s is installed." % v + (" This app has %s." % have if have else ""),
             inst.NEWER_INSTALLED: "A newer version (%s) is installed than this app has" % v + (" (%s)." % have if have else "."),
             inst.NO_BUNDLED_LIBRARY: "This app was built without the mod.",
@@ -171,7 +172,8 @@ class Window(Gtk.ApplicationWindow):
         self.found.set_text("Found in %s: %s" % (short(i.home), ", ".join(i.edition_names)) if i.found else "")
         self.found.set_visible(i.found)
         name, kind = (("emblem-ok-symbolic", "good-icon") if s == inst.INSTALLED else
-                      ("go-down-symbolic", "action-icon") if s in (inst.UPDATE_AVAILABLE, inst.NOT_INSTALLED) else
+                      ("go-down-symbolic", "action-icon") if s in (inst.NOT_INSTALLED, inst.PARTLY_INSTALLED,
+                                                                   inst.UPDATE_AVAILABLE) else
                       ("dialog-warning-symbolic", "warning-icon"))
         self.icon.set_from_icon_name(name, Gtk.IconSize.LARGE_TOOLBAR)
         ctx = self.icon.get_style_context()
@@ -185,12 +187,13 @@ class Window(Gtk.ApplicationWindow):
                 check.set_active(on)
         self.message.set_text(i.message or "")
         self.message.set_visible(bool(i.message))
-        label_ = {inst.NOT_INSTALLED: "Install", inst.UPDATE_AVAILABLE: "Update"}.get(s)
+        label_ = {inst.NOT_INSTALLED: "Install", inst.PARTLY_INSTALLED: "Install", inst.UPDATE_AVAILABLE: "Update"}.get(s)
         self.install.set_visible(label_ is not None)
         if label_:
             self.install.set_label(label_)
             self.install.grab_default()
-        self.remove.set_visible(s in (inst.INSTALLED, inst.UPDATE_AVAILABLE, inst.NEWER_INSTALLED))
+        self.remove.set_visible(s in (inst.INSTALLED, inst.PARTLY_INSTALLED, inst.UPDATE_AVAILABLE,
+                                      inst.NEWER_INSTALLED))
         self.songs.set_visible(i.songs_folder is not None)
 
 

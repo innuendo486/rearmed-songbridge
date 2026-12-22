@@ -10,7 +10,9 @@ final class Installer: ObservableObject {
         case noRearmed                // neither edition is installed
         case notInstalled
         case installed(String)        // up to date (version)
-        case updateAvailable(String)  // another version is installed, or an edition lacks the mod
+        // this version is installed in one edition, and the other lacks the mod (their names)
+        case partlyInstalled(have: [String], lack: [String])
+        case updateAvailable(String)  // another version is installed
         case newerInstalled(String)   // a newer mod than the app's (a newer release or a local build)
         case noBundledLibrary         // the app was built without it (swift run)
     }
@@ -75,9 +77,11 @@ final class Installer: ObservableObject {
         hideDuplicates = Self.setting("hide_duplicate_feedpaks", in: settings, default: true)
         guard !editions.isEmpty else { state = .noRearmed; return }
         guard let bundled, let bundledVersion else { state = .noBundledLibrary; return }
-        let installed = editions.map { installedURL($0.folder) }.filter { fm.fileExists(atPath: $0.path) }
+        let have = editions.filter { fm.fileExists(atPath: installedURL($0.folder).path) }.map(\.name)
+        let lack = editionNames.filter { !have.contains($0) }
+        let installed = editions.filter { have.contains($0.name) }.map { installedURL($0.folder) }
         guard let first = installed.first else { state = .notInstalled; return }
-        if installed.count == editions.count, installed.allSatisfy({ fm.contentsEqual(atPath: $0.path, andPath: bundled.path) }) {
+        if lack.isEmpty, installed.allSatisfy({ fm.contentsEqual(atPath: $0.path, andPath: bundled.path) }) {
             state = .installed(bundledVersion)
             return
         }
@@ -85,6 +89,8 @@ final class Installer: ObservableObject {
         // Never offered as an update, in any edition: it would put the older mod over the newer
         if let newer = versions.first(where: { Self.isNewer($0, than: bundledVersion) }) {
             state = .newerInstalled(newer)
+        } else if !lack.isEmpty, versions.allSatisfy({ $0 == bundledVersion }) {
+            state = .partlyInstalled(have: have, lack: lack)
         } else {
             state = .updateAvailable(Self.version(of: first) ?? "unknown")
         }

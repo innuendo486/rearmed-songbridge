@@ -201,10 +201,23 @@ class InstallerTests(unittest.TestCase):
         i.install()
         self.game("learn-play")  # installed afterwards
         i.refresh()
-        self.assertEqual((i.state, i.version), (inst.UPDATE_AVAILABLE, "2.0.0"))
+        self.assertEqual((i.state, i.version), (inst.PARTLY_INSTALLED, "2.0.0"))
+        self.assertEqual(i.partly_installed_text, "Installed for the Mac game, but not yet for Learn & Play.")
         i.install()
         self.assertEqual((i.state, i.version), (inst.INSTALLED, "2.0.0"))
         self.assertTrue(inst.same_file(self.installed("learn-play"), i.bundled))
+        os.unlink(self.installed())
+        i.refresh()
+        self.assertEqual(i.state, inst.PARTLY_INSTALLED)
+        self.assertEqual(i.partly_installed_text, "Installed for Learn & Play, but not yet for the Mac game.")
+        new = self.make("2.1.0", "new")  # the one there is older: an update, for both
+        new.refresh()
+        self.assertEqual((new.state, new.version), (inst.UPDATE_AVAILABLE, "2.0.0"))
+        new.install()
+        self.assertEqual((new.state, new.version), (inst.INSTALLED, "2.1.0"))
+        os.unlink(self.installed())
+        i.refresh()
+        self.assertEqual((i.state, i.version), (inst.NEWER_INSTALLED, "2.1.0"))
 
     def test_newer_in_one_game(self):
         self.game()

@@ -20,7 +20,8 @@ SETTINGS_HEADER = "# Re-ARMed Song Bridge's settings: the game reads them when i
 NO_REARMED = "noRearmed"                # neither game is installed
 NOT_INSTALLED = "notInstalled"
 INSTALLED = "installed"                 # up to date (version)
-UPDATE_AVAILABLE = "updateAvailable"    # another version is installed, or a game lacks the mod
+PARTLY_INSTALLED = "partlyInstalled"    # this version is installed for one game, and the other lacks the mod
+UPDATE_AVAILABLE = "updateAvailable"    # another version is installed
 NEWER_INSTALLED = "newerInstalled"      # a newer mod than the app's (a newer release or a local build)
 NO_BUNDLED_LIBRARY = "noBundledLibrary"  # the app was run without the mod beside it
 OTHER_MACHINE = "otherMachine"          # the app's mod is for the other machine (other_machine)
@@ -167,6 +168,13 @@ class Installer:
                 "Re-ARMed_Song_Bridge-%s-%s.AppImage." % (built[1], here[1], self.bundled_version, here[0]))
 
     @property
+    def partly_installed_text(self):
+        """What the window says in PARTLY_INSTALLED: which game has the mod, and which lacks it"""
+        have = [n for n, f in self.editions if os.path.isfile(self.installed_path(f))]
+        lack = [n for n in self.edition_names if n not in have]
+        return "Installed for %s, but not yet for %s." % (" and ".join(have), " and ".join(lack))
+
+    @property
     def editions(self):
         """The installed games: [(name, folder)], each folder with its game/ and mods/"""
         out = []
@@ -235,6 +243,8 @@ class Installer:
         newer = [v for p, v in zip(installed, versions) if is_newer(v, bundled_version) and not other_machine(p)]
         if newer:
             self.state, self.version = NEWER_INSTALLED, newer[0]
+        elif len(installed) < len(editions) and all(v == bundled_version for v in versions):
+            self.state, self.version = PARTLY_INSTALLED, bundled_version
         else:
             self.state, self.version = UPDATE_AVAILABLE, versions[0]
 
