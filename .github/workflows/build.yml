@@ -6,6 +6,8 @@
 #   Linux: linux/container-build.sh --test, as on a PC (Ubuntu 22.04 in a container, so the mod and the AppImage run
 #   on that system and everything newer): Re-ARMed_Song_Bridge-<version>-x86_64.AppImage and songbridge.so. A zip
 #   keeps no file modes: make the AppImage executable again after unpacking it.
+#   Linux arm64: the same on an arm64 runner (container-build.sh aarch64 --test, nothing emulated):
+#   Re-ARMed_Song_Bridge-<version>-aarch64.AppImage and songbridge-aarch64.so.
 name: Build
 
 on:
@@ -122,5 +124,52 @@ jobs:
           path: |
             songbridge/build/Re-ARMed_Song_Bridge-*-x86_64.AppImage
             songbridge/build/songbridge.so
+          if-no-files-found: error
+          retention-days: 30
+
+  linux-arm64:
+    name: Linux arm64
+    # As the Linux job, for arm64 Linux, on an arm64 runner
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: songbridge
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ env.RS_REARMED_REPO }}
+          ref: ${{ env.RS_REARMED_REF }}
+          path: rs-rearmed
+          persist-credentials: false
+
+      - name: Build and test
+        working-directory: songbridge
+        run: |
+          RS_REARMED=$GITHUB_WORKSPACE/rs-rearmed linux/container-build.sh aarch64 --test
+          app=build/aarch64/Re-ARMed_Song_Bridge-$(cat VERSION)-aarch64.AppImage
+          [[ -s $app ]] || { echo "::error::the build made no $app"; exit 1; }
+          # (named for its machine: a release has the x86-64 songbridge.so beside it)
+          mv build/aarch64/songbridge.so build/aarch64/songbridge-aarch64.so
+          {
+            echo "Linux arm64, built against $RS_REARMED_REPO at $RS_REARMED_REF."
+            echo
+            echo '```'
+            for f in "$app" build/aarch64/songbridge-aarch64.so; do
+              echo "$(basename "$f") $(stat -c %s "$f") bytes, sha256 $(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: linux-arm64
+          path: |
+            songbridge/build/aarch64/Re-ARMed_Song_Bridge-*-aarch64.AppImage
+            songbridge/build/aarch64/songbridge-aarch64.so
           if-no-files-found: error
           retention-days: 30

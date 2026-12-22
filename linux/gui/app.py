@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Re-ARMed Song Bridge for Linux: the installer app, as the Mac's (app/Sources/SongBridgeApp/SongBridgeApp.swift).
 
-One window: puts the mod into RS Re-ARMed's mods folder, brings it up to date, takes it out again, and sets the
-settings it has. What it does is in installer.py beside it, which needs no window.
+One window: puts the mod into RS Re-ARMed's mods folders (the Mac game's and Learn & Play's), brings it up to date,
+takes it out again, and sets the settings it has. What it does is in installer.py beside it, which needs no window.
 
     python3 linux/gui/app.py [--home DIR]
 
@@ -60,8 +60,11 @@ class Window(Gtk.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
         self.add(box)
         box.pack_start(label("Song Bridge", "page-title"), False, False, 0)
-        box.pack_start(label("RS Re-ARMed plays PC songs (_p.psarc) and feedpak song packages (experimental) straight "
-                             "from its dlc folder. Needs RS Re-ARMed for Linux.", "dim"), False, False, 0)
+        box.pack_start(label("Each game of RS Re-ARMed plays the other platform's songs, and feedpak song packages "
+                             "(experimental), straight from its dlc folder: the Mac game reads PC songs (_p.psarc), "
+                             "Learn & Play Mac songs (_m.psarc). Needs RS Re-ARMed 1.23.0 or later (1.24.0 for "
+                             "Learn & Play, and on arm64).", "dim"),
+                       False, False, 0)
         box.pack_start(Gtk.Separator(), False, False, 0)
 
         status = Gtk.Box(spacing=10)
@@ -159,15 +162,18 @@ class Window(Gtk.ApplicationWindow):
             inst.NO_REARMED: "RS Re-ARMed is not installed (no game in %s)." % short(i.home),
             inst.NOT_INSTALLED: "Not installed." + (" This app has %s." % have if have else ""),
             inst.INSTALLED: "Installed, version %s." % v,
+            inst.PARTLY_INSTALLED: i.partly_installed_text if s == inst.PARTLY_INSTALLED else "",
             inst.UPDATE_AVAILABLE: "Version %s is installed." % v + (" This app has %s." % have if have else ""),
             inst.NEWER_INSTALLED: "A newer version (%s) is installed than this app has" % v + (" (%s)." % have if have else "."),
             inst.NO_BUNDLED_LIBRARY: "This app was built without the mod.",
+            inst.OTHER_MACHINE: i.other_machine_text if s == inst.OTHER_MACHINE else "",
         }
         self.status.set_text(texts[s])
-        self.found.set_text("Found: RS Re-ARMed in %s" % short(i.home) if i.found else "")
+        self.found.set_text("Found in %s: %s" % (short(i.home), ", ".join(i.edition_names)) if i.found else "")
         self.found.set_visible(i.found)
         name, kind = (("emblem-ok-symbolic", "good-icon") if s == inst.INSTALLED else
-                      ("go-down-symbolic", "action-icon") if s in (inst.UPDATE_AVAILABLE, inst.NOT_INSTALLED) else
+                      ("go-down-symbolic", "action-icon") if s in (inst.NOT_INSTALLED, inst.PARTLY_INSTALLED,
+                                                                   inst.UPDATE_AVAILABLE) else
                       ("dialog-warning-symbolic", "warning-icon"))
         self.icon.set_from_icon_name(name, Gtk.IconSize.LARGE_TOOLBAR)
         ctx = self.icon.get_style_context()
@@ -181,12 +187,13 @@ class Window(Gtk.ApplicationWindow):
                 check.set_active(on)
         self.message.set_text(i.message or "")
         self.message.set_visible(bool(i.message))
-        label_ = {inst.NOT_INSTALLED: "Install", inst.UPDATE_AVAILABLE: "Update"}.get(s)
+        label_ = {inst.NOT_INSTALLED: "Install", inst.PARTLY_INSTALLED: "Install", inst.UPDATE_AVAILABLE: "Update"}.get(s)
         self.install.set_visible(label_ is not None)
         if label_:
             self.install.set_label(label_)
             self.install.grab_default()
-        self.remove.set_visible(s in (inst.INSTALLED, inst.UPDATE_AVAILABLE, inst.NEWER_INSTALLED))
+        self.remove.set_visible(s in (inst.INSTALLED, inst.PARTLY_INSTALLED, inst.UPDATE_AVAILABLE,
+                                      inst.NEWER_INSTALLED))
         self.songs.set_visible(i.songs_folder is not None)
 
 
@@ -206,7 +213,8 @@ class App(Gtk.Application):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=TITLE)
-    ap.add_argument("--home", help="RS Re-ARMed's home (default: $RS_NATIVE_HOME, else ~/.local/share/rs-rearmed)")
+    ap.add_argument("--home", help="RS Re-ARMed's home, with Learn & Play in its learn-play/ "
+                    "(default: $RS_NATIVE_HOME, else ~/.local/share/rs-rearmed)")
     a = ap.parse_args(argv)
     GLib.set_prgname("rearmed-songbridge")
     GLib.set_application_name(TITLE)

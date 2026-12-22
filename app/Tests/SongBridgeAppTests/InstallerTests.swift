@@ -132,9 +132,20 @@ final class InstallerTests: XCTestCase {
         i.install()
         try edition("learn-play")  // installed afterwards
         i.refresh()
-        XCTAssertEqual(i.state, .updateAvailable("2.0.0"))
+        XCTAssertEqual(i.state, .partlyInstalled(have: ["Mac edition"], lack: ["Learn & Play"]))
         i.install()
         XCTAssertEqual(i.state, .installed("2.0.0"))
+        try fm.removeItem(at: installed(""))
+        i.refresh()
+        XCTAssertEqual(i.state, .partlyInstalled(have: ["Learn & Play"], lack: ["Mac edition"]))
+        let new = Installer(bundled: try library("2.1.0", "new"), home: home, gameIsRunning: { false })
+        new.refresh()
+        XCTAssertEqual(new.state, .updateAvailable("2.0.0"))  // the one there is older: an update, for both
+        new.install()
+        XCTAssertEqual(new.state, .installed("2.1.0"))
+        try fm.removeItem(at: installed(""))
+        i.refresh()
+        XCTAssertEqual(i.state, .newerInstalled("2.1.0"))
     }
 
     func testAModFromBeforeVersions() throws {

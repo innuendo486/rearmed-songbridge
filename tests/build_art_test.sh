@@ -15,6 +15,8 @@ Linux) cc="${CC:-cc} -std=gnu11 -Wall -Wextra -I$here/src -I$here/vendor/stb"; f
 *) cc="clang -arch arm64 -mmacosx-version-min=11.0 -std=c11 -Wall -Wextra -I$here/src"
    fw="-framework ImageIO -framework CoreGraphics -framework CoreFoundation" ;;
 esac
+# (plain char signed on arm64 Linux too, as build.sh compiles the mod there)
+case $(uname -s) in Linux) [ "$(${CC:-cc} -dumpmachine | cut -d- -f1)" != aarch64 ] || cc="$cc -fsigned-char" ;; esac
 $cc -O1 -g -fsanitize=address,undefined "$here/tests/arttest.c" "$here/src/art.c" $fw -o "$out/arttest"
 $cc -O2 "$here/tests/arttest.c" "$here/src/art.c" $fw -o "$out/arttest_plain"
 exec python3 -I "$here/tests/run_art_test.py" "$out/arttest" --plain "$out/arttest_plain" --tools "$rearmed/tools" "$@"

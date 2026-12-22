@@ -1,6 +1,6 @@
 # A release: push a tag v<VERSION> (the version in VERSION) on main, and this builds and tests the Mac and Linux
-# versions (build.yml) and makes a draft release of that tag with the Mac's zip, the Linux AppImage and songbridge.so,
-# and the SHA-256 of each. Write its notes on GitHub (Releases, the draft, Edit), then publish it.
+# versions (build.yml) and makes a draft release of that tag with the Mac's zip, the Linux AppImages and libraries
+# (x86-64 and arm64), and the SHA-256 of each. Write its notes on GitHub (Releases, the draft, Edit), then publish it.
 #   git tag v0.4.0 && git push origin v0.4.0
 name: Release
 
@@ -38,21 +38,27 @@ jobs:
           cd dist
           zip=Re-ARMed-Song-Bridge-$VERSION.zip
           app=Re-ARMed_Song_Bridge-$VERSION-x86_64.AppImage
-          for f in "$zip" "$app" songbridge.so; do
+          arm=Re-ARMed_Song_Bridge-$VERSION-aarch64.AppImage
+          files=("$zip" "$app" songbridge.so "$arm" songbridge-aarch64.so)
+          for f in "${files[@]}"; do
             [[ -s $f ]] || { echo "::error::the build made no $f"; exit 1; }
           done
           {
             echo "Mac (Apple Silicon): download $zip, unzip it and open Re-ARMed Song Bridge to install the mod."
             echo
-            echo "Linux (RS Re-ARMed's Linux edition, 1.23.0 or later, x86-64): download $app, make it executable"
-            echo "(chmod +x, or the file's Properties: Allow executing), open it and install. It needs Python 3 with GTK 3,"
-            echo "as RS Re-ARMed's installer does. songbridge.so is the mod alone, for RS Re-ARMed's mods folder"
-            echo "(~/.local/share/rs-rearmed/mods)."
+            echo "Linux: download $app for an x86-64 PC, or $arm (a beta) for an arm64 one"
+            echo "(a Raspberry Pi 5, or an Apple Silicon Mac with Fedora Asahi Remix; the Mac game hasn't been tried on a"
+            echo "Raspberry Pi). Make it executable (chmod +x, or the file's Properties: Allow executing), open it and click"
+            echo "Install. It needs RS Re-ARMed 1.23.0 or later (1.24.0 for Learn & Play, and on arm64), and Python 3 with"
+            echo "GTK 3, as RS Re-ARMed's installer does."
+            echo
+            echo "The mod alone for Linux is songbridge.so (x86-64) or songbridge-aarch64.so (arm64). Put it as songbridge.so"
+            echo "into ~/.local/share/rs-rearmed/mods for the Mac game, ~/.local/share/rs-rearmed/learn-play/mods for Learn & Play."
             echo
             echo '```'
-            sha256sum "$zip" "$app" songbridge.so
+            sha256sum "${files[@]}"
             echo '```'
           } > notes.md
-          gh release create "$TAG" "$zip" "$app" songbridge.so --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "rearmed-songbridge $VERSION" --notes-file notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"

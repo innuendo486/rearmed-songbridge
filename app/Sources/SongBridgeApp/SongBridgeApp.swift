@@ -94,6 +94,8 @@ struct ContentView: View {
         case .noRearmed: return "RS Re-ARMed is not installed (no game in ~/Library/Application Support/RS Re-ARMed)."
         case .notInstalled: return "Not installed." + version(" This app has ")
         case .installed(let v): return "Installed, version \(v)."
+        case .partlyInstalled(let have, let lack):
+            return "Installed in \(have.joined(separator: " and ")), but not yet in \(lack.joined(separator: " and "))."
         case .updateAvailable(let v): return "Version \(v) is installed." + version(" This app has ")
         case .newerInstalled(let v): return "A newer version (\(v)) is installed than this app has." + version(" (", ")")
         case .noBundledLibrary: return "This app was built without the mod."
@@ -107,7 +109,7 @@ struct ContentView: View {
     private var icon: String {
         switch installer.state {
         case .installed: return "checkmark.circle.fill"
-        case .updateAvailable, .notInstalled: return "arrow.down.circle.fill"
+        case .notInstalled, .partlyInstalled, .updateAvailable: return "arrow.down.circle.fill"
         default: return "exclamationmark.triangle.fill"
         }
     }
@@ -115,14 +117,14 @@ struct ContentView: View {
     private var tint: Color {
         switch installer.state {
         case .installed: return .green
-        case .updateAvailable, .notInstalled: return .accentColor
+        case .notInstalled, .partlyInstalled, .updateAvailable: return .accentColor
         default: return .orange
         }
     }
 
     private var installLabel: String? {
         switch installer.state {
-        case .notInstalled: return "Install"
+        case .notInstalled, .partlyInstalled: return "Install"
         case .updateAvailable: return "Update"
         default: return nil
         }
@@ -130,7 +132,7 @@ struct ContentView: View {
 
     private var canRemove: Bool {
         switch installer.state {
-        case .installed, .updateAvailable, .newerInstalled: return true
+        case .installed, .partlyInstalled, .updateAvailable, .newerInstalled: return true
         default: return false
         }
     }

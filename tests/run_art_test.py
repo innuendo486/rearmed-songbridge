@@ -431,9 +431,14 @@ def main():
     r = run("fuzz", T("made.png"), 150)
     ok(r.returncode == 0, "damaged PNGs: %s%s" % (r.stdout, r.stderr[-2000:]))
     print("PNG,", r.stdout.strip())
-    # on Linux the sanitizers look for leaks unless told not to, which linux/test.sh tells the other programs
-    r = run("loop", T("rgb.jpg"), 256, 300, env=None if MAC else dict(os.environ, ASAN_OPTIONS="detect_leaks=1"))
+    # on Linux the sanitizers look for leaks unless told not to, which linux/test.sh tells the other programs; not in
+    # an emulated system (EMULATED, linux/container-build.sh for another architecture), whose qemu-user LeakSanitizer
+    # can't work under (it stops with a fatal error), so there the rounds run with no look for leaks, which it says
+    emulated = not MAC and os.environ.get("EMULATED")
+    r = run("loop", T("rgb.jpg"), 256, 300, env=None if MAC else dict(os.environ, ASAN_OPTIONS="detect_leaks=%d" % (not emulated)))
     ok(r.returncode == 0, "300 rounds under the sanitizers (which look for leaks at the end): %s%s" % (r.stdout, r.stderr[-2000:]))
+    if emulated:
+        print("300 rounds under the sanitizers: leaks NOT looked for (emulated: LeakSanitizer can't run under qemu-user)")
     if a.plain:
         big, what = T("wide.png"), "a 3000 x 2000 PNG"
         if a.photo:  # the whole photo as a JPEG, as large as it is
@@ -455,7 +460,7 @@ def main():
             if shutil.which("leaks") else None
         m = r and re.search(r"(\d+) leaks? for (\d+) total leaked bytes", r.stdout)
         if r is None:
-            print("leaks: not on this system (the sanitizers' build looked for leaks after its 300 rounds)")
+            print("leaks: not on this system" + ("" if emulated else " (the sanitizers' build looked for leaks after its 300 rounds)"))
         elif m:
             ok(m.group(1) == "0", "leaks: " + m.group(0))
             print("leaks --atExit after 200 conversions:", m.group(0))

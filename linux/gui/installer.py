@@ -1,11 +1,13 @@
 """What the Linux installer does, without a window: the Mac app's Installer (app/Sources/SongBridgeApp/Installer.swift).
 
 It installs the mod the app carries (songbridge.so beside this file, put there by linux/appimage.sh) into RS Re-ARMed's
-mods folder, <home>/mods, where RS Re-ARMed loads it when the game starts. <home> is RS Re-ARMed's home on Linux:
-$RS_NATIVE_HOME, else $XDG_DATA_HOME/rs-rearmed, else ~/.local/share/rs-rearmed. RS Re-ARMed is installed when it
-has a game/ there. Linux has one edition, the Mac game's, so there is one mods folder.
+mods folders: <home>/mods for the Mac game, <home>/learn-play/mods for Learn & Play, the same file in both, as the Mac
+app does. RS Re-ARMed loads what is there when the game starts. <home> is RS Re-ARMed's home on Linux:
+$RS_NATIVE_HOME, else $XDG_DATA_HOME/rs-rearmed, else ~/.local/share/rs-rearmed. A game is installed when its folder
+has a game/.
 """
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -14,13 +16,41 @@ FILE_NAME = "songbridge.so"
 VERSION_MARKER = b"songbridge-version:"
 SETTINGS_HEADER = "# Re-ARMed Song Bridge's settings: the game reads them when it starts"
 
-# The states, as the Mac app's
-NO_REARMED = "noRearmed"                # RS Re-ARMed is not installed
+# The states, as the Mac app's, and OTHER_MACHINE
+NO_REARMED = "noRearmed"                # neither game is installed
 NOT_INSTALLED = "notInstalled"
 INSTALLED = "installed"                 # up to date (version)
+PARTLY_INSTALLED = "partlyInstalled"    # this version is installed for one game, and the other lacks the mod
 UPDATE_AVAILABLE = "updateAvailable"    # another version is installed
 NEWER_INSTALLED = "newerInstalled"      # a newer mod than the app's (a newer release or a local build)
 NO_BUNDLED_LIBRARY = "noBundledLibrary"  # the app was run without the mod beside it
+OTHER_MACHINE = "otherMachine"          # the app's mod is for the other machine (other_machine)
+
+# The games RS Re-ARMed runs on Linux, as the Mac app's editions: (name, folder in the home)
+EDITIONS = (("the Mac game", ""), ("Learn & Play", "learn-play"))
+# This machine, as Linux names it (the Mac's is "arm64", where the tests run too)
+MACHINE = platform.machine()
+
+# The machines a mod is built for, by its ELF header's e_machine (byte 18): (Linux's name, what a player reads)
+BUILDS = {0x3E: ("x86_64", "x86-64"), 0xB7: ("aarch64", "arm64")}
+
+
+def other_machine(path):
+    """The names in BUILDS of the machine the mod is for and of this one, when they are two; else None. An app for the
+    other machine may open here (box64 and FEX run x86-64 programs on arm64, and the app is the system's Python's), but
+    the game can't load its mod."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(20)
+    except OSError:
+        return None
+    built = BUILDS.get(head[18]) if len(head) == 20 and head[:4] == b"\x7fELF" else None
+    here = next((b for b in BUILDS.values() if b[0] == MACHINE), None)
+    return (built, here) if built and here and built != here else None
+
+
+# Their programs' process names: the Mac game's, Learn & Play's
+PROCESSES = ("rs-rearmed", "rs2014_lp")
 
 
 def default_home(env=os.environ):
@@ -33,12 +63,15 @@ def default_home(env=os.environ):
 
 
 def game_running():
-    """RS Re-ARMed's program runs (its process is rs-rearmed)"""
-    try:
-        return subprocess.run(["pgrep", "-x", "rs-rearmed"], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode == 0
-    except OSError:
-        return False
+    """A program of RS Re-ARMed's runs (PROCESSES)"""
+    for name in PROCESSES:
+        try:
+            if subprocess.run(["pgrep", "-x", name], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0:
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def version_of(path):
@@ -119,6 +152,7 @@ class Installer:
         self.state = NOT_INSTALLED
         self.version = None  # the state's version
         self.message = None
+        self.edition_names = []
         self.extended_tones = False
         self.hide_duplicates = True
 
@@ -127,22 +161,48 @@ class Installer:
         return version_of(self.bundled) if self.bundled else None
 
     @property
-    def found(self):
-        """RS Re-ARMed is installed: its home has a game/"""
-        return os.path.isdir(os.path.join(self.home, "game"))
+    def other_machine_text(self):
+        """What the window says in OTHER_MACHINE: which app this machine needs"""
+        built, here = other_machine(self.bundled)
+        return ("This app is for %s PCs, and this PC is %s. To install the mod, download "
+                "Re-ARMed_Song_Bridge-%s-%s.AppImage." % (built[1], here[1], self.bundled_version, here[0]))
 
     @property
-    def installed_path(self):
-        return os.path.join(self.home, "mods", FILE_NAME)
+    def partly_installed_text(self):
+        """What the window says in PARTLY_INSTALLED: which game has the mod, and which lacks it"""
+        have = [n for n, f in self.editions if os.path.isfile(self.installed_path(f))]
+        lack = [n for n in self.edition_names if n not in have]
+        return "Installed for %s, but not yet for %s." % (" and ".join(have), " and ".join(lack))
+
+    @property
+    def editions(self):
+        """The installed games: [(name, folder)], each folder with its game/ and mods/"""
+        out = []
+        for name, sub in EDITIONS:
+            folder = os.path.join(self.home, sub) if sub else self.home
+            if os.path.isdir(os.path.join(folder, "game")):
+                out.append((name, folder))
+        return out
+
+    @property
+    def found(self):
+        """RS Re-ARMed is installed: a game's folder has a game/"""
+        return bool(self.editions)
+
+    @staticmethod
+    def installed_path(folder):
+        return os.path.join(folder, "mods", FILE_NAME)
 
     @property
     def songs_folder(self):
-        """Where songs go: the game's dlc (a .psarc archive or a .feedpak package there, or in a folder inside it)"""
-        return os.path.join(self.home, "game", "dlc") if self.found else None
+        """Where songs go: the Mac game's dlc when it is there (Learn & Play sees it through a link, when one is made),
+        else Learn & Play's (a .psarc archive or a .feedpak package there, or in a folder inside it)"""
+        editions = self.editions
+        return os.path.join(editions[0][1], "game", "dlc") if editions else None
 
     @property
     def settings_path(self):
-        """The mod's settings (songbridge.c reads them)"""
+        """The mod's settings, one file for both games (songbridge.c reads it)"""
         return os.path.join(self.home, "songbridge.ini")
 
     def _settings_text(self):
@@ -154,50 +214,68 @@ class Installer:
 
     def refresh(self):
         self.message = None
+        editions = self.editions
+        self.edition_names = [name for name, _ in editions]
         text = self._settings_text()
         self.extended_tones = setting("extended_tones", text)
         self.hide_duplicates = setting("hide_duplicate_feedpaks", text, True)
         self.version = None
-        if not self.found:
+        if not editions:
             self.state = NO_REARMED
             return
         bundled_version = self.bundled_version
         if not self.bundled or not bundled_version:
             self.state = NO_BUNDLED_LIBRARY
             return
-        if not os.path.isfile(self.installed_path):
+        if other_machine(self.bundled):
+            self.state = OTHER_MACHINE
+            return
+        installed = [p for p in (self.installed_path(f) for _, f in editions) if os.path.isfile(p)]
+        if not installed:
             self.state = NOT_INSTALLED
             return
-        if same_file(self.installed_path, self.bundled):
+        if len(installed) == len(editions) and all(same_file(p, self.bundled) for p in installed):
             self.state, self.version = INSTALLED, bundled_version
             return
-        installed = version_of(self.installed_path) or "unknown"
-        # never offered as an update: it would put the older mod over the newer
-        if is_newer(installed, bundled_version):
-            self.state, self.version = NEWER_INSTALLED, installed
+        versions = [version_of(p) or "unknown" for p in installed]
+        # never offered as an update, in either game: it would put the older mod over the newer
+        # (one for the other machine is not: no game here loads it, as in a home copied from another PC)
+        newer = [v for p, v in zip(installed, versions) if is_newer(v, bundled_version) and not other_machine(p)]
+        if newer:
+            self.state, self.version = NEWER_INSTALLED, newer[0]
+        elif len(installed) < len(editions) and all(v == bundled_version for v in versions):
+            self.state, self.version = PARTLY_INSTALLED, bundled_version
         else:
-            self.state, self.version = UPDATE_AVAILABLE, installed
+            self.state, self.version = UPDATE_AVAILABLE, versions[0]
 
     def install(self):
         if not self.bundled:
             return
+        if other_machine(self.bundled):
+            self.refresh()  # (which says so)
+            return
         if self.game_is_running():
             self.message = "Quit RS Re-ARMed first."
             return
-        target = self.installed_path
-        temp = target + ".new"
+        editions = self.editions
+        temp = None
         try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            # a new file renamed over the old one, never a library the game may have loaded overwritten in place
-            shutil.copyfile(self.bundled, temp)
-            os.chmod(temp, 0o755)
-            os.replace(temp, target)
-            result = "Installed. Start RS Re-ARMed to use it."
+            for _, folder in editions:
+                target = self.installed_path(folder)
+                temp = target + ".new"
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                # a new file renamed over the old one, never a library the game may have loaded overwritten in place
+                shutil.copyfile(self.bundled, temp)
+                os.chmod(temp, 0o755)
+                os.replace(temp, target)
+                temp = None
+            result = "Installed for %s. Start RS Re-ARMed to use it." % " and ".join(n for n, _ in editions)
         except OSError as e:
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+            if temp:
+                try:
+                    os.unlink(temp)
+                except OSError:
+                    pass
             result = "Install failed: %s" % (e.strerror or e)
         self.refresh()
         self.message = result
@@ -207,8 +285,9 @@ class Installer:
             self.message = "Quit RS Re-ARMed first."
             return
         try:
-            if os.path.exists(self.installed_path):
-                os.unlink(self.installed_path)
+            for _, folder in self.editions:
+                if os.path.exists(self.installed_path(folder)):
+                    os.unlink(self.installed_path(folder))
             result = "Removed. RS Re-ARMed starts without the mod; your songs are untouched."
         except OSError as e:
             result = "Remove failed: %s" % (e.strerror or e)
