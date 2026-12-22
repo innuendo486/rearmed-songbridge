@@ -26,9 +26,10 @@ rearmed=$(cd "${RS_REARMED:-$HOME/src/rs-rearmed}" && pwd)
 [ -f "$rearmed/tools/ws7/recomp/runtime/rc_file.h" ] || { echo "set RS_REARMED: no rs-rearmed checkout at $rearmed" >&2; exit 1; }
 engine=${CONTAINER_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}
 # (x86-64's image and folder as before, build/; arm64's its own image and build/aarch64)
+# (localhost/: podman 3.4, Linux Mint 21.3's, doesn't find the image it just built by its short name)
 case $arch in
-x86_64) image=rearmed-songbridge-linux-build platform="--platform linux/amd64" out=build ;;
-aarch64) image=rearmed-songbridge-linux-build-arm64 platform="--platform linux/arm64" out=build/aarch64 ;;
+x86_64) image=localhost/rearmed-songbridge-linux-build platform="--platform linux/amd64" out=build ;;
+aarch64) image=localhost/rearmed-songbridge-linux-build-arm64 platform="--platform linux/arm64" out=build/aarch64 ;;
 esac
 host=$(uname -m)
 [ "$host" != arm64 ] || host=aarch64  # (a Mac's name for it, whose engine's Linux is arm64)
@@ -42,6 +43,8 @@ user=
 set --  # (arm64's output folder and the emulation, given to the container; nothing for x86-64's, as before)
 [ $arch = x86_64 ] || set -- -e SB_OUT=/src/$out
 [ -z "$emulated" ] || set -- "$@" -e EMULATED=1
+# (the album art's test looks for leaks, which needs ptrace: podman 3.4 allows it only when asked)
+[ $test = 0 ] || set -- "$@" --cap-add SYS_PTRACE
 "$engine" run --rm $platform --security-opt label=disable $user -v "$root":/src -v "$rearmed":/rearmed:ro -w /src \
   -e RS_REARMED=/rearmed "$@" "$image" sh -c '
     if [ "$1" = 1 ]; then linux/test.sh; fi &&
