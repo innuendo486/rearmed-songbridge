@@ -180,4 +180,7 @@ file writer, the manifests, the sound banks and the album art. Where rearmed-mod
 `~/src/rearmed-mods`), the native charts and manifests written are also read by its own reader of the format. Some need the game's codebook library, which the game
 gives at run time and rearmed-mods' stems helper keeps a copy of; without it they say so and skip.
 
-`vendor/` has libyaml and yyjson (MIT; `vendor/README.md`).
+## License
+
+MIT (`LICENSE`). The libraries in `vendor/` are other people's, under their own licenses: libyaml and yyjson (MIT) and
+stb_image (public domain or MIT); see `vendor/README.md`.
