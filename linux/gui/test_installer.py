@@ -4,12 +4,15 @@ the Mac app's tests (app/Tests/SongBridgeAppTests/InstallerTests.swift), and the
 
     python3 -m unittest discover -s linux/gui -p 'test_*.py'
 """
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -281,6 +284,49 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(i.message, "Quit RS Re-ARMed first.")
         self.assertFalse(os.path.exists(self.installed()))
 
+    def command_line(self, *arguments, version="1.2.3", running=False, bundled=True):
+        """--install, as RS Re-ARMed's installer runs it: (exit status, stdout, stderr)"""
+        real = inst.Installer
+        out, err = io.StringIO(), io.StringIO()
+
+        def make(home):
+            return real(bundled=self.library(version) if bundled else "", home=home, game_is_running=lambda: running)
+
+        with mock.patch.object(inst, "Installer", make), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                status = inst.main(list(arguments or ("--install", "--home", self.home)))
+            except SystemExit as e:
+                status = e.code
+        return status, out.getvalue(), err.getvalue()
+
+    def test_command_line_install(self):
+        self.game()
+        self.game("learn-play")
+        for wrong in (["--install", "--home"], ["--install", "--home", ""], ["--install", "--hom", self.home],
+                      ["--install", "x"], ["--home", self.home]):
+            self.assertEqual(self.command_line(*wrong)[0], 2, wrong)
+        self.assertFalse(os.path.exists(self.installed()))
+        done = (0, "Installed for the Mac game and Learn & Play. Start RS Re-ARMed to use it.\n", "")
+        self.assertEqual(self.command_line(), done)
+        self.assertEqual([inst.version_of(self.installed(e)) for e in ("", "learn-play")], ["1.2.3"] * 2)
+        self.assertEqual(self.command_line(), done)  # again: the same
+
+    def test_command_line_install_refuses(self):
+        self.assertEqual(self.command_line(), (1, "", "RS Re-ARMed is not installed in %s.\n" % self.home))
+        self.game()
+        self.assertEqual(self.command_line(running=True), (1, "", "Quit RS Re-ARMed first.\n"))
+        self.assertEqual(self.command_line(bundled=False), (1, "", "This app was built without the mod.\n"))
+        self.assertFalse(os.path.exists(self.installed()))
+
+    def test_a_newer_mod_stays(self):
+        self.game()
+        self.command_line(version="1.10.0")
+        self.game("learn-play")
+        self.assertEqual(self.command_line(version="1.9.0"),
+                         (0, "Version 1.10.0 is installed, newer than this app's: it stays.\n", ""))
+        self.assertEqual([inst.version_of(self.installed(e)) for e in ("", "learn-play")], ["1.10.0", "1.9.0"])
+
     def test_built_without_the_mod(self):
         self.game()
         i = self.make(bundled=False)
@@ -437,6 +483,12 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('Exec="%s"\n' % self.kept, entry)
         self.assertIn("Icon=%s\n" % self.icon, entry)
         self.assertEqual(self.read(self.icon), self.read(os.path.join(HERE, "icon.svg")))
+
+    def test_install_opens_no_window_and_writes_no_entry(self):
+        r = self.run_launcher("--install", "--home", "/a home")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read(self.started), "%s --install --home /a home\n" % os.path.join(HERE, "installer.py"))
+        self.assertFalse(os.path.exists(self.entry))
 
     def test_failure_is_passed_over(self):
         # a data folder that can't be one (a file in its place): nothing written, and the app starts all the same

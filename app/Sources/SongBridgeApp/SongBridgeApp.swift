@@ -2,7 +2,16 @@ import AppKit
 import SwiftUI
 
 // "Re-ARMed Song Bridge": puts the mod into RS Re-ARMed's mods folders, brings it up to date, takes it out again.
+// With --install it does the install alone, with no window (CommandLineInstall.swift).
 @main
+enum Main {
+    @MainActor static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if let done = CommandLineInstall.run(arguments, installer: { Installer(home: $0) }) { done.exit() }
+        SongBridgeApp.main()
+    }
+}
+
 struct SongBridgeApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @StateObject private var installer = Installer()

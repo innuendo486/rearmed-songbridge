@@ -59,6 +59,12 @@ final class Installer: ObservableObject {
         edition.appendingPathComponent("mods").appendingPathComponent(Self.fileName)
     }
 
+    // The edition has a newer mod than the app's: the app leaves it alone
+    private func hasNewer(_ edition: URL) -> Bool {
+        guard let bundledVersion, let there = Self.version(of: installedURL(edition)) else { return false }
+        return Self.isNewer(there, than: bundledVersion)
+    }
+
     // Where songs go: the Mac edition's dlc when it is there (Learn & Play sees it through a link, when one is made),
     // else Learn & Play's
     var songsFolder: URL? {
@@ -96,13 +102,16 @@ final class Installer: ObservableObject {
         }
     }
 
-    func install() {
-        guard let bundled else { return }
-        guard !gameIsRunning() else { message = "Quit RS Re-ARMed first."; return }
+    // Whether every edition has the mod after it: the app's, or a newer one, which stays
+    @discardableResult
+    func install() -> Bool {
+        guard let bundled else { return false }
+        guard !gameIsRunning() else { message = "Quit RS Re-ARMed first."; return false }
         let fm = FileManager.default
         var result: String
+        var done = false
         do {
-            for edition in editions {
+            for edition in editions where !hasNewer(edition.folder) {
                 let target = installedURL(edition.folder)
                 let dir = target.deletingLastPathComponent()
                 let temp = dir.appendingPathComponent(Self.fileName + ".new")
@@ -120,11 +129,13 @@ final class Installer: ObservableObject {
                 }
             }
             result = "Installed in " + editions.map(\.name).joined(separator: " and ") + ". Start RS Re-ARMed to use it."
+            done = true
         } catch {
             result = "Install failed: \(error.localizedDescription)"
         }
         refresh()
         message = result
+        return done
     }
 
     func uninstall() {

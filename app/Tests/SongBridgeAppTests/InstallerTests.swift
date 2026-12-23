@@ -165,6 +165,50 @@ final class InstallerTests: XCTestCase {
         XCTAssertEqual(i.message, "Quit RS Re-ARMed first.")
     }
 
+    // --install [--home DIR], as RS Re-ARMed's installer runs it
+    private func commandLine(_ bundled: URL?, running: Bool = false, _ arguments: [String]? = nil) -> CommandLineInstall? {
+        CommandLineInstall.run(arguments ?? ["--install", "--home", home.path]) {
+            Installer(bundled: bundled, home: $0, gameIsRunning: { running })
+        }
+    }
+
+    func testCommandLineInstall() throws {
+        try edition("")
+        try edition("learn-play")
+        let mod = try library("1.2.3")
+        XCTAssertNil(commandLine(mod, []), "the app opens")
+        XCTAssertNil(commandLine(mod, ["-NSShowNonLocalizedStrings", "YES"]))
+        for wrong in [["--install", "--home"], ["--install", "--home", ""], ["--install", "--hom", "x"], ["--install", "x"]] {
+            XCTAssertEqual(commandLine(mod, wrong)?.status, 2)
+        }
+        XCTAssertFalse(fm.fileExists(atPath: installed("").path))
+        XCTAssertEqual(commandLine(mod), CommandLineInstall(
+            status: 0, text: "Installed in Mac edition and Learn & Play. Start RS Re-ARMed to use it."))
+        XCTAssertTrue(fm.contentsEqual(atPath: installed("").path, andPath: mod.path))
+        XCTAssertTrue(fm.contentsEqual(atPath: installed("learn-play").path, andPath: mod.path))
+        XCTAssertEqual(commandLine(mod)?.status, 0, "again: the same")
+    }
+
+    func testCommandLineInstallRefuses() throws {
+        let mod = try library("1.2.3")
+        XCTAssertEqual(commandLine(mod), CommandLineInstall(status: 1, text: "RS Re-ARMed is not installed in \(home.path)."))
+        try edition("")
+        XCTAssertEqual(commandLine(mod, running: true), CommandLineInstall(status: 1, text: "Quit RS Re-ARMed first."))
+        XCTAssertEqual(commandLine(nil)?.status, 1)
+        XCTAssertFalse(fm.fileExists(atPath: installed("").path))
+    }
+
+    func testANewerModStays() throws {
+        try edition("")
+        try edition("learn-play")
+        let newer = try library("1.10.0", "newer"), mod = try library("1.9.0")
+        try fm.createDirectory(at: installed("").deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: newer, to: installed(""))
+        XCTAssertEqual(commandLine(mod), CommandLineInstall(status: 0, text: "Version 1.10.0 is installed, newer than this app's: it stays."))
+        XCTAssertEqual(Installer.version(of: installed("")), "1.10.0")
+        XCTAssertEqual(Installer.version(of: installed("learn-play")), "1.9.0", "the edition without one gets the app's")
+    }
+
     func testBuiltWithoutTheMod() throws {
         try edition("")
         let i = Installer(bundled: nil, home: home, gameIsRunning: { false })

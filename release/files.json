@@ -1,0 +1,27 @@
+{
+  "mod": "rearmed-songbridge",
+  "public_key": "OwzJga5OGH5atuZlZrFEygRXmVJTz5YtC7GG7tNnO5M=",
+  "after": "0.5.0",
+  "files": [
+    {
+      "system": "macos",
+      "machine": "arm64",
+      "name": "Re-ARMed-Song-Bridge-{version}.zip",
+      "app": "Re-ARMed Song Bridge.app",
+      "macos": "13.0",
+      "needs": {"mac": "1.14.0", "learn-play": "1.14.0"}
+    },
+    {
+      "system": "linux",
+      "machine": "x86_64",
+      "name": "Re-ARMed_Song_Bridge-{version}-x86_64.AppImage",
+      "needs": {"mac": "1.23.0", "learn-play": "1.24.0"}
+    },
+    {
+      "system": "linux",
+      "machine": "aarch64",
+      "name": "Re-ARMed_Song_Bridge-{version}-aarch64.AppImage",
+      "needs": {"mac": "1.24.0", "learn-play": "1.24.0"}
+    }
+  ]
+}

@@ -29,6 +29,8 @@ ${CC:-cc} $signed -std=gnu11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -
 
 echo "== the installer app"
 python3 -m unittest discover -s linux/gui -p 'test_*.py'
+echo "== a release's mod.json"
+python3 release/test_mod_json.py
 
 for t in --test-varc --test-pak --test-cache; do
   echo "== ./build.sh $t"

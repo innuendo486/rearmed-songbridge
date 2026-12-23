@@ -128,6 +128,23 @@ need no game (`.github/workflows/build.yml`). A release: set `VERSION`, push the
 of that tag with the Mac's zip, the x86-64 Linux AppImage and `songbridge.so`, and the arm64 AppImage and
 `songbridge-aarch64.so` (a beta); write its notes and publish it on GitHub.
 
+The release also gets `mod.json` and its signature, `mod.json.sig` (Ed25519), for RS Re-ARMed's installer, which can
+then offer the mod. `mod.json` has the version, and each app's file name, size and SHA-256, with the oldest RS Re-ARMed it
+works with. The installer opens nothing of a release whose signature is wrong or missing. `release/files.json` lists the
+files and those oldest versions (`needs`; a version up to `after` gets no `mod.json`, as its app has no `--install`); `release/mod_json.py` makes, signs and checks the two files.
+
+The installer runs the downloaded app with `--install --home DIR` (DIR is RS Re-ARMed's folder), which does what
+**Install** does, with no window. It exits with 0 when every installed game has this version or a newer one, which
+stays; 1 when not, with why on stderr; 2 for arguments it doesn't know. RS Re-ARMed's installer rests on that and on
+`mod.json`'s form, so keep both.
+
+The private key is the secret `MOD_SIGNING_KEY` of the repository's environment `release`. It is in no commit, log or
+message: whoever has it can make a release that players' installers accept. Its public half is in `files.json`, and RS
+Re-ARMed's installer has to have the same. The environment is set up once, in Settings > Environments > `release`: a required reviewer,
+deployments limited to the tags `v*`, and the secret, the one line of the key's file
+(`gh secret set MOD_SIGNING_KEY --env release < FILE`). A new key (`release/mod_json.py keygen FILE`) needs a new RS
+Re-ARMed too: the installers in use refuse what it signs.
+
 On Linux (x86-64 or arm64), the same `./build.sh` makes `build/songbridge.so` (it needs a C compiler and zlib's
 headers), and `--install` puts it into `~/.local/share/rs-rearmed/mods` and `.../learn-play/mods`, for each game
 installed (plain `char` is signed on arm64 too, as RS Re-ARMed builds the games). What

@@ -58,6 +58,7 @@ jobs:
           ./build.sh --test-pak
           ./build.sh --test-cache
           app/build-app.sh --test
+          python3 release/test_mod_json.py
 
       - name: Build
         id: build

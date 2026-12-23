@@ -6,11 +6,13 @@ app does. RS Re-ARMed loads what is there when the game starts. <home> is RS Re-
 $RS_NATIVE_HOME, else $XDG_DATA_HOME/rs-rearmed, else ~/.local/share/rs-rearmed. A game is installed when its folder
 has a game/.
 """
+import argparse
 import os
 import platform
 import re
 import shutil
 import subprocess
+import sys
 
 FILE_NAME = "songbridge.so"
 VERSION_MARKER = b"songbridge-version:"
@@ -248,19 +250,27 @@ class Installer:
         else:
             self.state, self.version = UPDATE_AVAILABLE, versions[0]
 
+    def has_newer(self, folder):
+        """The game has a newer mod than the app's, and one for this machine: the app leaves it alone"""
+        path = self.installed_path(folder)
+        return is_newer(version_of(path), self.bundled_version) and not other_machine(path)
+
     def install(self):
+        """Whether every game has the mod after it: the app's, or a newer one, which stays"""
         if not self.bundled:
-            return
+            return False
         if other_machine(self.bundled):
             self.refresh()  # (which says so)
-            return
+            return False
         if self.game_is_running():
             self.message = "Quit RS Re-ARMed first."
-            return
+            return False
         editions = self.editions
-        temp = None
+        temp, done = None, False
         try:
             for _, folder in editions:
+                if self.has_newer(folder):
+                    continue
                 target = self.installed_path(folder)
                 temp = target + ".new"
                 os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -270,6 +280,7 @@ class Installer:
                 os.replace(temp, target)
                 temp = None
             result = "Installed for %s. Start RS Re-ARMed to use it." % " and ".join(n for n, _ in editions)
+            done = True
         except OSError as e:
             if temp:
                 try:
@@ -279,6 +290,7 @@ class Installer:
             result = "Install failed: %s" % (e.strerror or e)
         self.refresh()
         self.message = result
+        return done
 
     def uninstall(self):
         if self.game_is_running():
@@ -317,3 +329,35 @@ class Installer:
         """hide_duplicate_feedpaks: a feedpak whose song an archive has, by artist and title, is left out (the default)"""
         if self._save_setting("hide_duplicate_feedpaks", on):
             self.hide_duplicates = on
+
+
+def main(argv=None):
+    """--install [--home DIR]: what Install does, with no window (and no GTK), for RS Re-ARMed's installer. It exits
+    with 0 when every game in DIR has the mod, this app's version or a newer one, which stays; 1 when not, with why
+    on stderr; 2 for arguments it doesn't know. RS Re-ARMed's installer rests on these: keep them."""
+    parser = argparse.ArgumentParser(prog="rearmed-songbridge", allow_abbrev=False)
+    parser.add_argument("--install", action="store_true", required=True)
+    parser.add_argument("--home", metavar="DIR", help="RS Re-ARMed's folder (default: %(default)s)", default=default_home())
+    args = parser.parse_args(argv)
+    if not args.home:
+        parser.error("--home needs a folder")  # ("" would be the current one)
+    i = Installer(home=os.path.abspath(args.home))
+    i.refresh()
+    refused = {NO_REARMED: lambda: "RS Re-ARMed is not installed in %s." % args.home,
+               NO_BUNDLED_LIBRARY: lambda: "This app was built without the mod.",
+               OTHER_MACHINE: lambda: i.other_machine_text}.get(i.state)
+    if refused:
+        print(refused(), file=sys.stderr)
+        return 1
+    if not i.install():
+        print(i.message, file=sys.stderr)
+        return 1
+    if i.state == NEWER_INSTALLED:
+        print("Version %s is installed, newer than this app's: it stays." % i.version)
+    else:
+        print(i.message)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

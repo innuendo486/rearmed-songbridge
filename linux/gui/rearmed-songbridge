@@ -3,6 +3,8 @@
 # which a Linux desktop has.
 #   rearmed-songbridge              the app
 #   rearmed-songbridge --menu       add it to the desktop's applications menu (--no-menu takes it out)
+#   rearmed-songbridge --install [--home DIR]   install the mod with no window, as RS Re-ARMed's installer does
+#                                   (installer.py)
 #
 # From the AppImage (linux/appimage.sh; APPIMAGE names its file), the menu's entry starts a copy of it kept in the data
 # folder, so the download can be moved or deleted, and an AppImage opened later while the menu has the app becomes
@@ -54,6 +56,10 @@ END
   rm -f "$entry" && echo "removed: $entry"
   if [ -f "$kept" ]; then rm -f "$kept" && echo "removed: $kept"; fi
   exit 0 ;;
+--install)
+  # (no GTK asked for, no dialog and no desktop entry: another program runs this)
+  command -v python3 >/dev/null 2>&1 || { echo "rearmed-songbridge: --install needs Python 3" >&2; exit 1; }
+  exec python3 "$here/installer.py" "$@" ;;
 esac
 
 # Whether the entry is the hidden one: it has the mark, or it is word for word, Exec aside, what 0.4.0's test builds
